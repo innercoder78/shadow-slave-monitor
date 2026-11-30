@@ -2,12 +2,12 @@
   "latest_seen": 3256,
   "latest_title": "City of Gates",
   "latest_url": "https://rentry.co/3256ss",
-  "latest_webnovel": 3256,
-  "latest_webnovel_title": "City of Gates",
-  "mode": "watch_webnovel",
-  "target_chapter": null,
-  "target_title": null,
-  "target_url": null,
+  "latest_webnovel": 3257,
+  "latest_webnovel_title": "Gods of War",
+  "mode": "watch_free_sites",
+  "target_chapter": 3257,
+  "target_title": "Gods of War",
+  "target_url": "https://www.webnovel.com/book/22196546206090805/catalog",
   "pending_notification": null,
   "public_source_failures": {},
   "public_source_failure_revision": 9,
@@ -16,5 +16,5 @@
   "webnovel_success_cycle": 1496668,
   "emergency_last_check_ok": null,
   "emergency_provenance": null,
-  "updated_at": "2026-11-30T01:20:25+00:00"
+  "updated_at": "2026-11-30T01:25:23+00:00"
 }
