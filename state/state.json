@@ -12,7 +12,6 @@
   "public_source_failures": {
     "FreeWebNovel": 4,
     "Novel Buddy": 4,
-    "NovelFull": 1,
     "SSNovel": 4
   },
   "public_source_failure_revision": 9,
@@ -21,5 +20,5 @@
   "webnovel_success_cycle": 1496743,
   "emergency_last_check_ok": null,
   "emergency_provenance": null,
-  "updated_at": "2026-12-01T03:00:37+00:00"
+  "updated_at": "2026-12-01T03:05:21+00:00"
 }
