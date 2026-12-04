@@ -9,12 +9,18 @@
   "target_title": "Good Tea",
   "target_url": "https://www.webnovel.com/book/22196546206090805/catalog",
   "pending_notification": null,
-  "public_source_failures": {},
+  "public_source_failures": {
+    "Chikari": 1,
+    "FreeWebNovel": 1,
+    "Novel Buddy": 1,
+    "NovelFull": 1,
+    "SSNovel": 1
+  },
   "public_source_failure_revision": 9,
   "webnovel_failures": 0,
   "webnovel_failure_cycle": 1496981,
   "webnovel_success_cycle": 1496983,
   "emergency_last_check_ok": null,
   "emergency_provenance": null,
-  "updated_at": "2026-12-04T10:20:23+00:00"
+  "updated_at": "2026-12-04T10:25:29+00:00"
 }
