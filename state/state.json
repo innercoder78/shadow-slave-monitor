@@ -10,11 +10,11 @@
   "target_url": "https://www.webnovel.com/book/22196546206090805/catalog",
   "pending_notification": null,
   "public_source_failures": {
-    "Chikari": 3,
-    "FreeWebNovel": 3,
-    "Novel Buddy": 3,
-    "NovelFull": 1,
-    "SSNovel": 3
+    "Chikari": 4,
+    "FreeWebNovel": 4,
+    "Novel Buddy": 4,
+    "NovelFull": 2,
+    "SSNovel": 4
   },
   "public_source_failure_revision": 9,
   "webnovel_failures": 0,
@@ -22,5 +22,5 @@
   "webnovel_success_cycle": 1496983,
   "emergency_last_check_ok": null,
   "emergency_provenance": null,
-  "updated_at": "2026-12-04T10:35:27+00:00"
+  "updated_at": "2026-12-04T10:40:28+00:00"
 }
