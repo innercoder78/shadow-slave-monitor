@@ -13,7 +13,7 @@
     "Chikari": 4,
     "FreeWebNovel": 4,
     "Novel Buddy": 4,
-    "NovelFull": 3,
+    "NovelFull": 4,
     "SSNovel": 4
   },
   "public_source_failure_revision": 9,
@@ -22,5 +22,5 @@
   "webnovel_success_cycle": 1496983,
   "emergency_last_check_ok": null,
   "emergency_provenance": null,
-  "updated_at": "2026-12-04T10:45:25+00:00"
+  "updated_at": "2026-12-04T10:50:26+00:00"
 }
