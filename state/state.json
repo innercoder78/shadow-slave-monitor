@@ -9,12 +9,18 @@
   "target_title": "Four Invasions",
   "target_url": "https://www.webnovel.com/book/22196546206090805/catalog",
   "pending_notification": null,
-  "public_source_failures": {},
+  "public_source_failures": {
+    "Chikari": 1,
+    "FreeWebNovel": 1,
+    "Novel Buddy": 1,
+    "NovelFull": 1,
+    "SSNovel": 1
+  },
   "public_source_failure_revision": 9,
   "webnovel_failures": 0,
   "webnovel_failure_cycle": 1497384,
   "webnovel_success_cycle": 1497385,
   "emergency_last_check_ok": null,
   "emergency_provenance": null,
-  "updated_at": "2026-12-10T00:20:24+00:00"
+  "updated_at": "2026-12-10T00:25:27+00:00"
 }
