@@ -11,10 +11,10 @@
   "pending_notification": null,
   "public_source_failures": {},
   "public_source_failure_revision": 9,
-  "webnovel_failures": 3,
-  "webnovel_failure_cycle": 1497434,
+  "webnovel_failures": 4,
+  "webnovel_failure_cycle": 1497435,
   "webnovel_success_cycle": 1497431,
-  "emergency_last_check_ok": null,
+  "emergency_last_check_ok": true,
   "emergency_provenance": null,
-  "updated_at": "2026-12-10T16:40:25+00:00"
+  "updated_at": "2026-12-10T17:00:43+00:00"
 }
