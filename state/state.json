@@ -1,26 +1,20 @@
 {
-  "latest_seen": 3265,
-  "latest_title": "Suffering from Success",
-  "latest_url": "https://rentry.co/3265ss",
+  "latest_seen": 3266,
+  "latest_title": "Four Invasions",
+  "latest_url": "https://rentry.co/3266ss",
   "latest_webnovel": 3266,
   "latest_webnovel_title": "Four Invasions",
-  "mode": "watch_free_sites",
-  "target_chapter": 3266,
-  "target_title": "Four Invasions",
-  "target_url": "https://www.webnovel.com/book/22196546206090805/catalog",
+  "mode": "watch_webnovel",
+  "target_chapter": null,
+  "target_title": null,
+  "target_url": null,
   "pending_notification": null,
-  "public_source_failures": {
-    "Chikari": 3,
-    "FreeWebNovel": 3,
-    "Novel Buddy": 3,
-    "NovelFull": 3,
-    "SSNovel": 3
-  },
+  "public_source_failures": {},
   "public_source_failure_revision": 9,
   "webnovel_failures": 0,
   "webnovel_failure_cycle": 1497384,
   "webnovel_success_cycle": 1497385,
   "emergency_last_check_ok": null,
   "emergency_provenance": null,
-  "updated_at": "2026-12-10T00:35:30+00:00"
+  "updated_at": "2026-12-10T00:40:21+00:00"
 }
