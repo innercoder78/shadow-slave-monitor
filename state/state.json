@@ -1,7 +1,7 @@
 {
-  "latest_seen": 3266,
-  "latest_title": "Four Invasions",
-  "latest_url": "https://rentry.co/3266ss",
+  "latest_seen": 3267,
+  "latest_title": "War Zealots",
+  "latest_url": "https://t.me/s/shadow_slave_fastes",
   "latest_webnovel": 3266,
   "latest_webnovel_title": "Four Invasions",
   "mode": "watch_webnovel",
@@ -12,9 +12,13 @@
   "public_source_failures": {},
   "public_source_failure_revision": 9,
   "webnovel_failures": 4,
-  "webnovel_failure_cycle": 1497496,
+  "webnovel_failure_cycle": 1497497,
   "webnovel_success_cycle": 1497431,
   "emergency_last_check_ok": true,
-  "emergency_provenance": null,
-  "updated_at": "2026-12-11T13:20:28+00:00"
+  "emergency_provenance": {
+    "source": "Telegram",
+    "chapter": 3267,
+    "evidence_url": "https://telegra.ph/3267-War-Zealots-12-11"
+  },
+  "updated_at": "2026-12-11T13:40:26+00:00"
 }
