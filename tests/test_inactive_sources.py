@@ -266,8 +266,11 @@ class PreviousInventoryMigrationTests(unittest.TestCase):
             "evidence_url": "https://telegra.ph/3225-Pending-10-25",
         }
         clean = state_manager.validate_state(previous)
+        expected = copy.deepcopy(previous)
+        expected["pending_notification"]["emergency_provenance"] = expected["emergency_provenance"]
+        expected["emergency_provenance"] = None
         for key in previous.keys() - {"public_source_failures", "public_source_failure_revision"}:
-            self.assertEqual(clean[key], previous[key], key)
+            self.assertEqual(clean[key], expected[key], key)
 
     def test_migration_does_not_write_until_operational_change(self):
         with TemporaryDirectory() as tmp:

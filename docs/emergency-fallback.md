@@ -6,9 +6,8 @@ Normal monitoring keeps WebNovel authoritative. Only failed scheduled checks in
 WebNovel chapter is successful. Regression below WebNovel's own previous chapter
 is a failure, even when emergency notification history is ahead.
 
-The counter saturates at four. At four, Telegram is checked immediately in the
-same run, then after each subsequent failed scheduled WebNovel check. Other
-public sources are never dispatched by this path. There is no expiration or
+The counter saturates at four. On the fourth failed cycle the monitor checks both Telegram and Rentry.
+It repeats both checks on each later failed eligible cycle. There is no expiration or
 total emergency chapter quota. The ordinary chapter-number bounds still apply.
 
 The existing eight-minute window within each UTC 20-minute cycle remains intact.
@@ -33,10 +32,10 @@ runners, permissions, concurrency groups, retries, and HTTP limits are unchanged
 A forced check can always attempt WebNovel. Its failure contributes only inside
 an eligible, previously uncounted cycle with no recorded success. Forced
 off-window failures never count
-or poll Telegram; a successful forced check can recover immediately. Repeated
-forced checks inside a claimed cycle cannot recount it or repoll Telegram.
+or poll either source; a successful forced check can recover immediately. Repeated
+forced checks inside a claimed cycle cannot recount it or repeat emergency discovery.
 
-Emergency parsing uses the configured channel's recognized message containers
+Telegram parsing uses the configured channel's recognized message containers
 and independently numbered canonical Telegra.ph links or linked numbered
 document titles. It reuses the document/slug parsers and safe HTTP fetcher, without
 fresh target/title inference, loose surrounding-text matches, document downloads,
@@ -54,37 +53,60 @@ intervening chapter in that response. Repeated smaller verified advances are
 unlimited throughout a long outage. If a large gap cannot be corroborated, the
 monitor waits for sufficient evidence or recovery rather than guessing.
 
-Old states migrate to zero failures and null emergency fields, including a null
-successful-cycle marker. Both cycle markers reject booleans and out-of-range
-integers; a recorded successful cycle cannot retain a failure streak from that
-cycle or earlier. Active emergency
-status is derived solely from the counter reaching four; retained historical
-`emergency_provenance` does **not** activate polling. Provenance records source,
-chapter, and canonical evidence URL, with strict types, bounds, and fields. It
-supports the narrow exception allowing delivered/pending emergency chapters
-above `latest_webnovel`; `latest_webnovel` is never advanced by Telegram.
+Rentry starts at one above the larger of the delivered and pending chapter
+numbers. It checks at most four consecutive new numbers and may fetch the
+baseline page once to establish identity. All destinations are constructed
+locally. The HTTP client's existing retry limit applies separately to each
+page. A missing, malformed or unverifiable candidate ends the scan. A verified
+prefix remains usable if a later page fails, and the failure appears in the
+log. At the maximum chapter number there is no legal candidate to check.
+[Targeted source verification](targeted-public-source.md) describes the
+publication and identity checks.
 
-Notifications use the existing format, Telegram identity, and configured general
-source URL. Evidence URLs remain in state. Successful delivery alone advances
-`latest_seen`; failures use the existing pending queue and backoff. New evidence
-merges into an existing pending range without an extra delivery attempt or retry
-timer reset. Recovery preserves pending delivery and provenance, even when
-WebNovel is behind the delivered or pending chapter. WebNovel catchup cannot
-renotify old chapters. Once it advances beyond delivered/pending history, normal
-target-aware public monitoring resumes.
+The monitor collects both results before choosing a notification. A clean
+unpublished candidate or an unchanged channel report counts as a functioning
+check. The highest verified advance wins. Telegram has priority on a tie. When
+the two sources give different nonempty titles for the same chapter, the log
+identifies the conflict by number. The monitor discards that Rentry chapter and
+the remainder of its chain. One usable source produces degraded operation while
+WebNovel is down. Two failed checks produce a failed run. Pending delivery
+failures keep the run failed even if both sources work. Skipped runs retain the
+outcome for the current cycle. The watchdog continues to recognize degraded
+operation as functioning.
 
-`emergency_last_check_ok` records whether the active fallback was usable. A
-successful emergency check is `degraded`, with the WebNovel outage retained in
-logs and `degraded_reasons`. Failed fallback checks and pending delivery failures
-remain `failed`. Skipped runs retain the current cycle's degraded/failed status;
-a success from an older cycle cannot stand in for a missing current check.
-Existing watchdog handling already distinguishes these result labels and treats
-degraded operation as functioning, while failed operation retains outage alerts.
-No activation/continuation ntfy messages are introduced.
+Only WebNovel updates `latest_webnovel`. Successful delivery updates
+`latest_seen`. Emergency messages use the winning source's configured general
+URL, including on retry. The chapter-specific evidence URL stays in provenance.
+A failed send stores the evidence inside `pending_notification.emergency_provenance`.
+A later verified advance replaces the pending endpoint and its evidence while
+preserving the range start, attempt count and next retry. Successful retry
+promotes that evidence to top-level `emergency_provenance`. An ordinary
+authoritative target can supersede a pending emergency endpoint after recovery.
+The ordinary replacement has its own attribution.
+
+Earlier states can contain one shared Telegram record. Validation places an
+exact pending match in the pending notification. If the old writer overwrote
+the proof for an earlier delivered chapter above authority, the retained record
+keeps the actual later evidence URL and records the earlier delivery number in
+`legacy_delivered_chapter`. The earlier chapter's exact evidence URL cannot be
+reconstructed. States with distinct delivered and pending records retain each
+source, number and canonical evidence URL separately. Loading is idempotent and
+does not schedule an extra timing write.
+
+A trustworthy WebNovel recovery stops discovery immediately. Catch-up through
+the maximum delivered or pending number preserves history and suppresses
+duplicate notifications. A greater official chapter resumes normal target-aware
+public checks. The two cycle markers survive recovery.
+
+Production WebNovel failures use the shared diagnostic renderer. It includes a
+stable code, stage, allowlisted reason, and available response status, configured
+hostname and attempt count. A parser failure can therefore show HTTP 200. A
+missing response has no status field. A challenge classification requires
+recognizable interstitial markup. HTTP 403 alone identifies only the response.
 
 The state writer applies transitions through its existing base-hash lease.
-Stale artifacts with different emergency history/provenance/success markers, or conflicting
-same-chapter pending retry data, are rejected conservatively. Chapter maxima or
+It rejects stale artifacts with conflicting emergency history, cycle markers,
+pending evidence or same-chapter retry data. Chapter maxima or
 wall-clock timestamps cannot establish whether a counter reset supersedes a
 failure, so these conflicts are not automatically merged. Cursor reconciliation
 cannot bypass this rule. Unchanged operational state is not saved. Workflow

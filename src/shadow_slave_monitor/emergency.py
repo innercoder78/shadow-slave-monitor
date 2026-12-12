@@ -4,7 +4,12 @@ from __future__ import annotations
 import re
 from urllib.parse import urlparse
 
-from shadow_slave_monitor.config import MIN_CHAPTER, MAX_CHAPTER
+from shadow_slave_monitor.config import MIN_CHAPTER, MAX_CHAPTER, PUBLIC_SITES
+
+RENTRY_EMERGENCY_LIMIT = 4
+EMERGENCY_SITES = {
+    site.name: site for site in PUBLIC_SITES if site.enabled and site.name in {"Telegram", "Rentry"}
+}
 
 
 def telegram_emergency_evidence_url(url: str, chapter: int, base_url: str) -> bool:
@@ -20,3 +25,12 @@ def telegram_emergency_evidence_url(url: str, chapter: int, base_url: str) -> bo
     # channel post. Keep the same rule for parsing and persisted provenance;
     # values, extra parameters, fragments and encoded variants remain invalid.
     return bool(re.fullmatch(rf"https://t\.me/(?:s/)?{re.escape(channel)}/[1-9][0-9]*(?:\?single)?", url))
+
+
+def emergency_evidence_url(source: str, url: str, chapter: int) -> bool:
+    site = EMERGENCY_SITES.get(source) if isinstance(source, str) else None
+    if site is None or type(chapter) is not int or not MIN_CHAPTER <= chapter <= MAX_CHAPTER:
+        return False
+    if source == "Rentry":
+        return url == f"https://rentry.co/{chapter}ss"
+    return telegram_emergency_evidence_url(url, chapter, site.url)

@@ -60,13 +60,13 @@ def source_names(source: str) -> list[str]:
     return [*known, *(name for name in unique if name not in configured)]
 
 
-def source_lines(source: str, *, chapter: int, include_urls: bool = True) -> list[str]:
+def source_lines(source: str, *, chapter: int, include_urls: bool = True, emergency: bool = False) -> list[str]:
     names = source_names(source)
     configured_urls = {site.name: site.url for site in PUBLIC_SITES}
     lines = []
     for name in names:
         url = configured_urls.get(name)
-        if name == "Rentry" and include_urls:
+        if name == "Rentry" and include_urls and not emergency:
             # No chapter index: derive this link from the verified number, since
             # the aggregate report URL may belong to a different source.
             url = rentry_chapter_url(chapter)
@@ -92,7 +92,7 @@ def notification_body(previous_seen: int | None, latest: ChapterReport) -> str:
     def build(lines: list[str], chapter_line: str = latest_line) -> str:
         return "\n".join([availability, chapter_line, "", heading, *lines])
 
-    body = build(source_lines(latest.source, chapter=latest.chapter))
+    body = build(source_lines(latest.source, chapter=latest.chapter, emergency=latest.strategy == "emergency"))
     if _fits_ntfy_body(body):
         return body
 
@@ -167,7 +167,9 @@ def report_from_pending(pending: dict[str, Any]) -> tuple[int | None, ChapterRep
     previous_seen = parse_int(pending.get("previous_seen")) if pending.get("previous_seen") is not None else None
     sources = pending.get("sources") if isinstance(pending.get("sources"), list) else []
     source = ", ".join(source_names(",".join(str(s) for s in sources)))
-    return previous_seen, ChapterReport(source, int(pending["latest_pending_chapter"]), pending.get("title"), pending.get("url", ""), "pending")
+    strategy = "emergency" if "emergency_provenance" in pending else "pending"
+    return previous_seen, ChapterReport(source, int(pending["latest_pending_chapter"]), pending.get("title"),
+                                        pending.get("url", ""), strategy)
 
 def pending_due(pending: dict[str, Any]) -> bool:
     due = parse_iso_datetime(pending.get("next_retry_at"))
@@ -186,12 +188,13 @@ def merge_pending(pending: dict[str, Any] | None, previous_seen: int | None, lat
     if pending is None:
         return pending_from_report(previous_seen, latest, err)
     if latest.chapter > int(pending["latest_pending_chapter"]):
+        pending.pop("emergency_provenance", None)
         pending["latest_pending_chapter"] = latest.chapter
         pending["title"] = latest.title
         pending["url"] = latest.url
         pending["sources"] = source_names(latest.source)
         return pending
-    if latest.chapter == int(pending["latest_pending_chapter"]):
+    if latest.chapter == int(pending["latest_pending_chapter"]) and "emergency_provenance" not in pending:
         existing = ",".join(str(s) for s in pending.get("sources", []))
         pending["sources"] = source_names(f"{existing},{latest.source}")
     return pending

@@ -21,6 +21,7 @@ HTTP_POLICY_CODES = {
     "response_too_large": "HTTP_RESPONSE_TOO_LARGE",
 }
 PARSE_CODES = {
+    "authority_parser_failure": "PARSE_OTHER",
     "chapter_data_invalid": "PARSE_CHAPTER_INVALID",
     "chapter_data_missing": "PARSE_NO_CHAPTER_LINKS",
     "chapter_candidates_ambiguous": "PARSE_AMBIGUOUS_CHAPTER",
@@ -107,6 +108,8 @@ def diagnostic_summary(source: SourceConfig, exc: BaseException) -> str:
     status = None
     if isinstance(exc, requests.Timeout):
         code, stage, reason = "NETWORK_TIMEOUT", "network", "timeout"
+    elif isinstance(exc, requests.exceptions.SSLError):
+        code, stage, reason = "TLS_ERROR", "network", "tls_certificate_or_handshake_error"
     elif isinstance(exc, requests.ConnectionError):
         code, stage, reason = "NETWORK_CONNECTION_ERROR", "network", "connection_error"
     elif isinstance(exc, requests.HTTPError):
@@ -114,6 +117,10 @@ def diagnostic_summary(source: SourceConfig, exc: BaseException) -> str:
             status = exc.response.status_code
         code = f"HTTP_{status}" if type(status) is int and 100 <= status <= 599 else "HTTP_ERROR"
         stage, reason = "http", "http_access_denied" if status == 403 else "http_status_failure"
+        if status == 429:
+            reason = "rate_limited"
+        elif type(status) is int and 500 <= status <= 599:
+            reason = "server_error"
     elif isinstance(exc, requests.RequestException):
         code, stage, reason = "NETWORK_REQUEST_ERROR", "network", "request_error"
     elif isinstance(exc, HttpFetchError):
@@ -141,6 +148,11 @@ def diagnostic_summary(source: SourceConfig, exc: BaseException) -> str:
         fields.append(f"status={status}")
     # A rejected redirect's arbitrary hostname is not suitable for public logs.
     host = safe_host(getattr(exc, "host", None))
+    if host is None and isinstance(exc, requests.RequestException):
+        if exc.response is not None:
+            host = host_from_url(exc.response.url)
+        if host is None and exc.request is not None:
+            host = host_from_url(exc.request.url)
     if host in {h.casefold() for h in source.allowed_hosts}:
         fields.append(f"host={host}")
     attempts = getattr(exc, "attempts", None)

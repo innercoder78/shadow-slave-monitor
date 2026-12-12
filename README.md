@@ -13,8 +13,8 @@ Once the chapter is found, the monitor sends a notification through ntfy and ret
 If an ntfy notification fails, it is saved and retried later (but it is VERY rare for the ntfy service to have problems). The monitor continues checking for newer chapters in the meantime and can combine several pending chapters into one notification.
 
 After four distinct failed scheduled checks of the paid source, a persistent
-emergency fallback can detect independently verified chapters from the configured
-backup channel. It checks at most once per 20-minute cycle, remains active through
+emergency fallback can detect independently verified chapters from two configured
+public sources. It checks each source once per eligible 20-minute cycle, remains active through
 extended outages, and stops automatically when the paid source recovers. See
 [emergency operation and recovery](docs/emergency-fallback.md) for the verification,
 state, and scheduling rules.

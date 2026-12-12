@@ -67,6 +67,7 @@ class EmergencyMonitorTests(unittest.TestCase):
     def setUp(self):
         # Fail the test before any unexpected network/delivery dispatch.
         self.fetch = self.enterContext(patch.object(parsers, "fetch_html", return_value=message(3225)))
+        self.rentry = self.enterContext(patch.object(monitor, "check_rentry_emergency", side_effect=requests.Timeout()))
         self.official = self.enterContext(patch.object(monitor, "check_webnovel", side_effect=requests.Timeout("private")))
         self.send = self.enterContext(patch.object(monitor, "send_new_chapter"))
         self.public = self.enterContext(patch.object(monitor, "check_public_sites", side_effect=AssertionError("unexpected fanout")))
@@ -133,6 +134,7 @@ class EmergencyMonitorTests(unittest.TestCase):
             result = self.tick(state, minute)
             self.assertEqual(state["webnovel_failures"], index)
             self.assertEqual(self.fetch.call_count, int(index == 4))
+            self.assertEqual(self.rentry.call_count, int(index == 4))
             self.assertEqual(result.status, Health.DEGRADED if index == 4 else Health.FAILED)
             before = copy.deepcopy(state)
             for delta in (5, 10, 15):
@@ -143,6 +145,7 @@ class EmergencyMonitorTests(unittest.TestCase):
         self.assertEqual(self.tick(state, 80).status, Health.DEGRADED)
         self.assertEqual(self.official.call_count, 9)
         self.assertEqual(self.fetch.call_count, 2)
+        self.assertEqual(self.rentry.call_count, 2)
         self.public.assert_not_called()
         self.send.assert_not_called()
 
@@ -328,7 +331,7 @@ class EmergencyMonitorTests(unittest.TestCase):
                        ChapterReport("Telegram", True, "Synthetic", SOURCE.url),
                        ChapterReport("Telegram", 3226, "Synthetic", "https://evil.example/3226")):
             state = active()
-            with self.subTest(report=report), patch.object(monitor, "check_telegram_emergency", return_value=report):
+            with self.subTest(report=report), patch.object(monitor, "check_telegram_emergency_reports", return_value=[report]):
                 self.assertEqual(self.tick(state).status, Health.FAILED)
                 self.assertEqual(state["latest_seen"], 3225)
         self.send.assert_not_called()

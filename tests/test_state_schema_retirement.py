@@ -123,7 +123,8 @@ class StateSchemaRetirementTests(unittest.TestCase):
         base["source_positions"] = {"Archived Source": {
             "chapter": 3193, "url": "https://archived.example/novel/shadow-slave/chapter-3193-baseline/"}}
         current = copy.deepcopy(base)
-        current.update(webnovel_failures=4, webnovel_failure_cycle=100,
+        current.update(latest_url="https://t.me/s/shadow_slave_fastes",
+                       webnovel_failures=4, webnovel_failure_cycle=100,
                        emergency_last_check_ok=True, public_source_failures={"Chikari": 4},
                        emergency_provenance={"source": "Telegram", "chapter": 3228,
                                              "evidence_url": "https://telegra.ph/3228-Synthetic"})
