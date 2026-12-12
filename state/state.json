@@ -1,6 +1,6 @@
 {
-  "latest_seen": 3267,
-  "latest_title": "War Zealots",
+  "latest_seen": 3268,
+  "latest_title": "Crossroads",
   "latest_url": "https://t.me/s/shadow_slave_fastes",
   "latest_webnovel": 3266,
   "latest_webnovel_title": "Four Invasions",
@@ -12,13 +12,13 @@
   "public_source_failures": {},
   "public_source_failure_revision": 9,
   "webnovel_failures": 4,
-  "webnovel_failure_cycle": 1497545,
+  "webnovel_failure_cycle": 1497546,
   "webnovel_success_cycle": 1497431,
   "emergency_last_check_ok": true,
   "emergency_provenance": {
     "source": "Telegram",
-    "chapter": 3267,
-    "evidence_url": "https://telegra.ph/3267-War-Zealots-12-11"
+    "chapter": 3268,
+    "evidence_url": "https://telegra.ph/3268-Crossroads-12-12"
   },
-  "updated_at": "2026-12-12T05:40:24+00:00"
+  "updated_at": "2026-12-12T06:00:35+00:00"
 }
