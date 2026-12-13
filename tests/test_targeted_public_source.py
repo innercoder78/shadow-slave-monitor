@@ -730,10 +730,20 @@ class TargetMonitorTests(unittest.TestCase):
         for peers, pages, keep in [
             ([], [], True),
             ([peer], [requests.Timeout()], True),
+            ([peer], [page(3269, "First", "Other Novel")], False),
+            ([peer], [HttpFetchError("noncanonical_chapter_url")], False),
+            ([peer], [page(3269, "First", "Shadow Slave").replace('href="https://rentry.co/3270ss"',
+                                                                  'href="https://other.example/"')], False),
+            ([peer], [page(3269, "First")], True),
+            ([peer], [page(3269, None)], True),
+            ([peer], [page(3270, "First", "Shadow Slave")], False),
+            ([peer], [page(3270, "First", "Shadow Slave").replace('href="https://rentry.co/3270ss"',
+                                                                  'href="https://rentry.co/3269ss"')], False),
+            ([peer], [page(3269, "First", "Shadow Slave").replace('rel="canonical"', 'rel="other"')], True),
             ([peer], [page(3269, "First", "Shadow Slave")], False),
             ([peer, other_peer], [], False),
         ]:
-            with self.subTest(peers=peers, keep=keep):
+            with self.subTest(case=pages[0][:100] if pages and isinstance(pages[0], str) else pages, keep=keep):
                 state = watching_state()
                 state.update(latest_seen=3268, target_chapter=3270, latest_webnovel=3270)
                 with patch.object(monitor, "check_public_sites", side_effect=[[second], [third, *peers]]), patch.object(

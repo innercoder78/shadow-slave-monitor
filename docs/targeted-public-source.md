@@ -152,7 +152,10 @@ page and three HTTP attempts under the existing transport retry policy.
 Before carrying a pending reading link forward, the monitor compares titles
 available for the first chapter. Conflicting titles remove the link, including
 on reload and retry. With one fresh title, the same bounded page check can
-resolve agreement. Missing evidence or a temporary verification failure keeps a
+resolve agreement. An explicit wrong series label, chapter number, conflicting
+canonical destination, or unsafe article link also invalidates the retained
+link. An absent canonical tag or an unlabelled page without corroboration
+provides insufficient evidence. Missing evidence or a temporary verification failure keeps a
 previously verified destination eligible for its displayed source.
 
 Without a verified link, delivery uses the general URL. A

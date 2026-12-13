@@ -16,7 +16,8 @@ from shadow_slave_monitor.diagnostics import diagnostic_summary
 from shadow_slave_monitor.models import VerifiedEmergencyReport, ChapterReport, Health, ReadingLink, RunResult, first_new_chapter
 from shadow_slave_monitor.emergency import EMERGENCY_SITES, RENTRY_EMERGENCY_LIMIT, emergency_evidence_url
 from shadow_slave_monitor.notifications import NotificationConfigError, NotificationDeliveryError, merge_pending, pending_due, pending_reading_link, report_from_pending, send_new_chapter, update_pending_after_failure
-from shadow_slave_monitor.parsers import ParseError, check_public_site, check_webnovel, check_rentry, check_rentry_emergency, check_telegram_emergency_reports, require_valid_webnovel_report
+from shadow_slave_monitor.http_client import HttpFetchError
+from shadow_slave_monitor.parsers import ParseError, ReadingDestinationConflict, check_public_site, check_webnovel, check_rentry, check_rentry_emergency, check_telegram_emergency_reports, require_valid_webnovel_report
 from shadow_slave_monitor.state_manager import StateError, load_state, parse_int, save_state
 from shadow_slave_monitor.timeutil import utc_now
 
@@ -447,7 +448,7 @@ def run_watch_webnovel(state: dict[str, Any], result: RunResult) -> None:
 
 def ordinary_reading_link(state: dict[str, Any], latest: ChapterReport, reports: list[ChapterReport],
                           original_target: int, original_title: str | None) -> tuple[ReadingLink | None, bool]:
-    """Return the optional link and whether explicit title conflicts forbid reuse."""
+    """Return the optional link and whether contradictory destination evidence forbids reuse."""
     first = first_new_chapter(state["latest_seen"], latest.chapter)
     displayed = latest.source.split(", ")
     if first is None or first == latest.chapter:
@@ -486,8 +487,10 @@ def ordinary_reading_link(state: dict[str, Any], latest: ChapterReport, reports:
         link = ReadingLink(report.source, report.chapter, report.url)
         if link.matches(first, [site.name]):
             return link, False
-    except ParseError as exc:
-        if exc.reason == "chapter_heading_conflict":
+    except ReadingDestinationConflict:
+        return None, True
+    except HttpFetchError as exc:
+        if exc.reason == "noncanonical_chapter_url":
             return None, True
         logging.info("Optional first-chapter link unavailable: %s", exc.reason)
     except Exception as exc:
@@ -542,7 +545,7 @@ def run_watch_free_sites(state: dict[str, Any], result: RunResult) -> None:
         # not to the title-less public page. Keep the parser report unmodified.
         logging.info("Using WebNovel-confirmed title for verified chapter %s.", target)
         exact = ChapterReport(exact.source, exact.chapter, state["target_title"], exact.url, exact.strategy)
-    link, conflicting_titles = ordinary_reading_link(state, exact, reports, original_target, original_title)
+    link, destination_conflict = ordinary_reading_link(state, exact, reports, original_target, original_title)
     if link:
         exact = replace(exact, reading_link=link)
     if state.get("pending_notification") is None:
@@ -550,7 +553,7 @@ def run_watch_free_sites(state: dict[str, Any], result: RunResult) -> None:
     else:
         state["pending_notification"] = merge_pending(
             state["pending_notification"], parse_int(state.get("latest_seen")), exact,
-            conflicting_first_titles=conflicting_titles,
+            destination_conflict=destination_conflict,
         )
         try_deliver_pending(state, result)
 

@@ -223,7 +223,7 @@ def update_pending_after_failure(pending: dict[str, Any], err: NotificationDeliv
 def merge_pending(
     pending: dict[str, Any] | None, previous_seen: int | None, latest: ChapterReport,
     err: NotificationDeliveryError | NotificationConfigError | None = None, *,
-    conflicting_first_titles: bool = False,
+    destination_conflict: bool = False,
 ) -> dict[str, Any]:
     if pending is None:
         return pending_from_report(previous_seen, latest, err)
@@ -241,7 +241,7 @@ def merge_pending(
         pending["sources"] = source_names(f"{existing},{latest.source}")
     first = first_new_chapter(previous_seen, latest.chapter)
     pending.pop("first_chapter_link", None)
-    if not conflicting_first_titles and previous_seen == pending["previous_seen"] and first == pending["first_pending_chapter"]:
+    if not destination_conflict and previous_seen == pending["previous_seen"] and first == pending["first_pending_chapter"]:
         for link in (original_link, reading_link_for_report(previous_seen, latest)):
             if link and link.matches(first, pending["sources"]):
                 pending["first_chapter_link"] = asdict(link)
