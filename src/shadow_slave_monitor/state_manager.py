@@ -17,6 +17,7 @@ from shadow_slave_monitor.config import MAX_CHAPTER, MIN_CHAPTER, MAX_WEBNOVEL_C
 from shadow_slave_monitor.timeutil import iso_now, parse_iso_datetime
 from shadow_slave_monitor.emergency import EMERGENCY_SITES, emergency_evidence_url, valid_checkpoint
 
+DISABLED_IN_REVISION_10 = frozenset({"Chikari", "SSNovel"})
 VALID_MODES = {"watch_webnovel", "watch_free_sites"}
 LEGACY_TIMING_FIELDS = {"last_webnovel_check", "webnovel_skip_count"}
 # Immutable reference for the previous monitor schema. Read data from Git;
@@ -62,14 +63,14 @@ def initial_watchdog_state() -> dict[str, Any]:
 
 def validate_source_config() -> None:
     expected = {
-        "Chikari": True,
+        "Chikari": False,
         "Telegram": True,
         "Novel Buddy": True,
         "ShadowSlave.Space": True,
         "FreeWebNovel": True,
         "Novel Phoenix": False,
         "NovelPing": False,
-        "SSNovel": True,
+        "SSNovel": False,
         "NovelFull": True,
         "ReadNovelFull": True,
         "FreeWebNovel.net": True,
@@ -151,7 +152,9 @@ def retire_legacy_navigation(data: dict[str, Any]) -> dict[str, Any]:
     if revision is not None and (type(revision) is not int or not 1 <= revision <= PUBLIC_SOURCE_PARSER_REVISION):
         raise StateError("legacy navigation state has an incompatible schema revision")
     historical = historical_public_inventory()
-    current = {site.name: (site.url, site.enabled, site.allowed_hosts) for site in PUBLIC_SITES}
+    # The pinned inventory predates these two enabled-to-disabled transitions.
+    current = {site.name: (site.url, site.enabled or site.name in DISABLED_IN_REVISION_10, site.allowed_hosts)
+               for site in PUBLIC_SITES}
     if any(historical.get(name) != config for name, config in current.items()):
         raise StateError("current inventory disagrees with trusted historical state schema")
     retired = {name: config for name, config in historical.items() if name not in current}
@@ -423,20 +426,20 @@ def validate_state(data: dict[str, Any]) -> dict[str, Any]:
     # default hide that one-time migration signal.
     has_revision = "public_source_failure_revision" in data
     revision = data.get("public_source_failure_revision")
-    if has_revision and (isinstance(revision, bool) or not isinstance(revision, int) or revision < 1):
-        raise StateError("public_source_failure_revision must be a positive integer")
+    if has_revision and (type(revision) is not int or not 1 <= revision <= PUBLIC_SOURCE_PARSER_REVISION):
+        raise StateError("public_source_failure_revision is unsupported")
     failures = state.get("public_source_failures")
     if not isinstance(failures, dict):
         raise StateError("public_source_failures must be an object")
     enabled_names = {site.name for site in PUBLIC_SITES if site.enabled}
-    # Only this retained identity has a validated formerly enabled inventory.
-    # Unconfigured historical identities fail closed, even during migration.
-    formerly_enabled_names = {"Novel Phoenix"}
-    migrating_inventory = revision is None or revision < 8
+    accepted_names = set(enabled_names)
+    if revision is None or revision < 10:
+        accepted_names.update(DISABLED_IN_REVISION_10)
+    if revision is None or revision < 8:
+        accepted_names.add("Novel Phoenix")
     clean_failures: dict[str, int] = {}
     for source, count in failures.items():
-        if (not isinstance(source, str)
-                or source not in enabled_names and not (migrating_inventory and source in formerly_enabled_names)):
+        if source not in accepted_names:
             raise StateError("public_source_failures contains an unknown or disabled source")
         if isinstance(count, bool) or not isinstance(count, int) or count < 1 or count > PUBLIC_SITE_CONSECUTIVE_FAILURE_LIMIT:
             raise StateError(
@@ -445,12 +448,15 @@ def validate_state(data: dict[str, Any]) -> dict[str, Any]:
             )
         if source in enabled_names:
             clean_failures[source] = count
-    # Only the target-only parser changed since revisions 7/8. Invalidate its
-    # old failures once without disturbing other sources or delivery history.
-    if revision in (7, 8):
-        clean_failures.pop("Rentry", None)
-    elif revision != PUBLIC_SOURCE_PARSER_REVISION:
-        clean_failures = {}
+    # Keep the pre-7 reset and the revision 9 target-only parser migration.
+    if revision is None or revision < 7:
+        clean_failures.clear()
+    elif revision < 10:
+        if revision < 9:
+            clean_failures.pop("Rentry", None)
+        # Old suppression may reflect rejected numbered labels or title-only rows.
+        clean_failures.pop("FreeWebNovel", None)
+        clean_failures.pop("Novel Buddy", None)
     state["public_source_failures"] = {key: clean_failures[key] for key in sorted(clean_failures)}
     state["public_source_failure_revision"] = PUBLIC_SOURCE_PARSER_REVISION
     return state

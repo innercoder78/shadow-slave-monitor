@@ -5,6 +5,8 @@ from unittest.mock import call, patch
 
 from bs4 import BeautifulSoup
 
+from retained_source_fixture import RetainedParserCase
+
 from shadow_slave_monitor.config import PUBLIC_SITES, SourceConfig
 from shadow_slave_monitor.models import ChapterReport
 from shadow_slave_monitor.parsers import (
@@ -24,17 +26,17 @@ from shadow_slave_monitor.parsers import (
 from shadow_slave_monitor.state_manager import validate_source_config
 
 
-class ChikariParserTests(unittest.TestCase):
+class ChikariConfigTests(unittest.TestCase):
     source = next(site for site in PUBLIC_SITES if site.name == "Chikari")
 
-    def test_exact_enabled_configuration_and_priority(self) -> None:
+    def test_exact_disabled_configuration_and_priority(self) -> None:
         validate_source_config()
         self.assertEqual(
             self.source,
             SourceConfig(
                 "Chikari",
                 "https://chikari.moe/novels/shadow-slave",
-                True,
+                False,
                 ("chikari.moe", "www.chikari.moe"),
             ),
         )
@@ -43,14 +45,14 @@ class ChikariParserTests(unittest.TestCase):
         self.assertEqual(
             {site.name: site.enabled for site in PUBLIC_SITES},
             {
-                "Chikari": True,
+                "Chikari": False,
                 "Telegram": True,
                 "Novel Buddy": True,
                 "ShadowSlave.Space": True,
                 "FreeWebNovel": True,
                 "Novel Phoenix": False,
                 "NovelPing": False,
-                "SSNovel": True,
+                "SSNovel": False,
                 "NovelFull": True,
                 "ReadNovelFull": True,
                 "FreeWebNovel.net": True,
@@ -59,6 +61,7 @@ class ChikariParserTests(unittest.TestCase):
         )
 
 
+class ChikariParserTests(RetainedParserCase):
     def test_realistic_unordered_series_page_uses_highest_canonical_link(self) -> None:
         html = """
           <main><h1>Shadow Slave</h1><p>3149 chapters · 4.9 ratings · 123456 views</p>
@@ -217,8 +220,38 @@ class NovelBuddyParserTests(unittest.TestCase):
                          (3110, None, "https://novelbuddy.me/shadow-slave/chapter-3110-gazing-into-the-abyss"))
 
     def test_title_is_cleaned_without_losing_legitimate_number(self) -> None:
-        report = self.check('<a href="/shadow-slave/chapter-3110-gazing-into-the-abyss">Chapter 3110: Gazing 2 Into the Abyss 2 hours ago</a>')
+        report = self.check('<a href="/shadow-slave/chapter-3110-gazing-2-into-the-abyss">Chapter 3110: Gazing 2 Into the Abyss 2 hours ago</a>')
         self.assertEqual(report.title, "Gazing 2 Into the Abyss")
+
+    def test_numbered_slug_requires_consistent_title_and_number(self) -> None:
+        path = "/shadow-slave/chapter-3268-crossroads"
+        for label in ("Chapter 3268: Different Title", "Chapter 32681x", "Chapter32671x", "Chapter 3267", "Chapter Wrong Title"):
+            with self.subTest(label=label), self.assertRaises(ParseError):
+                self.check(f'<a href="{path}">{label}</a>')
+        for href in ("https://[broken/path", "/other/.." + path, path + "?"):
+            with self.subTest(href=href), self.assertRaises(ParseError):
+                self.check(f'<a href="{href}">Ch. 3268</a>')
+        for marker in ("", "<h2>Newest</h2>"):
+            html = f'<section>{marker}<a href="{path}">Ch. 3268</a></section>'
+            reports = parse_novel_buddy_candidates(BeautifulSoup(html, "html.parser"),
+                                                   self.source.url, 3268, "Another Title")
+            self.assertEqual(reports, [])
+
+    def test_title_only_timestamp_and_numbered_predecessor_need_corroboration(self) -> None:
+        listing = ('<section><h3>Newest</h3><a href="/shadow-slave/chapter-crossroads">'
+                   'Chapter Crossroads <small>2 hours ago</small></a>'
+                   '<a href="/shadow-slave/chapter-3267-baseline">Ch. 3267</a></section>')
+        detail = '<h1>Shadow Slave - Chapter Crossroads</h1>'
+        with patch("shadow_slave_monitor.parsers.fetch_html", side_effect=[listing, detail]) as fetch:
+            report = check_public_site(self.source, 3268, "Crossroads", 3267, "Baseline")
+        self.assertEqual((report.chapter, report.title), (3268, "Crossroads"))
+        self.assertEqual(fetch.call_args_list, [call(self.source), call(self.source, report.url)])
+        for label in ("Ch. 3267", "Chapter 3267 Wrong"):
+            bad = listing.replace("3267-baseline", "3267-wrong").replace("Ch. 3267", label)
+            with self.subTest(label=label), patch("shadow_slave_monitor.parsers.fetch_html", return_value=bad) as fetch:
+                with self.assertRaises(ParseError):
+                    check_public_site(self.source, 3268, "Crossroads", 3267, "Baseline")
+                fetch.assert_called_once_with(self.source)
 
     def test_untrustworthy_links_and_counts_are_rejected(self) -> None:
         invalid = (
@@ -263,6 +296,8 @@ class NovelBuddyParserTests(unittest.TestCase):
         invalid_details = (
             '<h1>Shadow Slave - Chapter Wrong Title</h1>',
             '<h1>Shadow Slave - Chapter 3189 Wrong</h1>',
+            detail + '<h1>Another Series - Chapter Freedom of Choice</h1>',
+            detail + '<h1>Chapter 3188 Lost Soul</h1>',
             '<h1>Freedom of Choice</h1>',
             '<h2>Shadow Slave</h2>',
             ('<h1>Shadow Slave - Chapter Freedom of Choice</h1>'
@@ -459,6 +494,24 @@ class FreeWebNovelParserTests(unittest.TestCase):
         self.assertEqual(report.title, "Effie's Test-2: Shut the Gates, Now?!")
         self.assertEqual(report.url, "https://www.freewebnovel.com/novel/shadow-slave/chapter-3144/")
 
+    def test_colon_and_whitespace_labels_in_latest_section(self) -> None:
+        title = "Crossroads: King's Gambit — Part 2?!"
+        for delimiter in (": ", ":", " : ", " "):
+            html = ('<a href="/novel/shadow-slave/chapter-9999">Chapter 9999 Catalog</a>'
+                    '<section><h2>Latest Chapters</h2><a href="/novel/shadow-slave/chapter-3268">'
+                    f'Chapter 3268{delimiter}{title}</a></section>')
+            with self.subTest(delimiter=delimiter):
+                report = self.check(html)
+                self.assertEqual((report.chapter, report.title), (3268, title))
+
+    def test_rejected_latest_label_never_promotes_catalog_entry(self) -> None:
+        for label in ("Chapter 3267: Wrong", "Chapter 3268:", "Chapter 3268x Bad", "Chapter 3268: 1234 views",
+                      "Chapter 3268: Page 2 of 8", "Chapter 32680x Wrong"):
+            html = (f'<section><h2>Latest Chapters</h2><a href="/novel/shadow-slave/chapter-3268">{label}</a>'
+                    '</section><aside><a href="/novel/shadow-slave/chapter-9999">Chapter 9999 Catalog</a></aside>')
+            with self.subTest(label=label), self.assertRaises(ParseError):
+                self.check(html)
+
     def test_duplicate_links_are_deduplicated(self) -> None:
         html = (
             '<h2>Latest Chapters</h2><div>'
@@ -522,6 +575,10 @@ class FreeWebNovelParserTests(unittest.TestCase):
             "/novel/shadow-slave/chapter-3144/extra",
             "https://freewebnovel.com:443/novel/shadow-slave/chapter-3144",
             "/novel/shadow-slave/chapter-%33%31%34%34",
+            "https://[broken/path",
+            "/other/../novel/shadow-slave/chapter-3144",
+            "/novel/shadow-slave/chapter-3144?",
+            "https://freewebnovel.net/novel/shadow-slave/chapter-3144",
         )
         for href in invalid_hrefs:
             with self.subTest(href=href), self.assertRaises(ParseError):

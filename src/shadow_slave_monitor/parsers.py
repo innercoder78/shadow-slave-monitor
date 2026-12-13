@@ -537,77 +537,74 @@ def parse_chikari_chapter_title(html: str, chapter: int) -> str | None:
     return None
 
 
+def _listing_chapter_link(
+    href: Any, base_url: str, hosts: tuple[str, ...], path_pattern: str,
+) -> tuple[str, re.Match[str]] | None:
+    # Check raw syntax before urljoin can erase controls, empty delimiters or dot segments.
+    if not isinstance(href, str) or len(href) > 2048 or not re.fullmatch(
+        r"(?:https://[a-z0-9.-]+/|/)?[a-z0-9-]+(?:/[a-z0-9-]+)*/?", href, re.I | re.ASCII,
+    ):
+        return None
+    url = urljoin(base_url, href)
+    parsed = urlparse(url)
+    path = re.fullmatch(path_pattern, parsed.path, re.I | re.ASCII)
+    if parsed.scheme != "https" or parsed.netloc.casefold() not in hosts or not path:
+        return None
+    return url, path
+
+
+_NOVEL_BUDDY_TIME = re.compile(
+    r"(?:^|\s+)(?:about\s+)?\d+\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago"
+    r"(?:\s+\d+)?\s*$", re.I,
+)
+_NOVEL_BUDDY_HOSTS = ("novelbuddy.me", "www.novelbuddy.me")
+
+
 def parse_novel_buddy_chapter_text(text: str) -> tuple[int, str | None] | None:
-    normalized = re.sub(r"\s+", " ", text).strip()
-    match = re.search(
-        r"\b(?:Chapter|Ch\.)\s*(\d{1,5})\b\s*[:\-–—]?\s*(.*)",
-        normalized,
-        flags=re.IGNORECASE,
+    normalized = _NOVEL_BUDDY_TIME.sub("", re.sub(r"\s+", " ", text).strip())
+    match = re.fullmatch(
+        r"(?:Chapter|Ch\.)\s*([0-9]{1,5})(?:\s*[:\-–—]\s*(.*)|\s+(.+))?", normalized, re.I,
     )
     if not match:
         return None
-
-    title = re.sub(
-        r"(?:^|\s+)(?:about\s+)?\d+\s+"
-        r"(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago"
-        r"(?:\s+\d+)?\s*$",
-        "",
-        match.group(2),
-        flags=re.IGNORECASE,
-    )
-    title = clean_title(title)
-    if title and is_non_chapter_title(title):
-        title = None
-    return int(match.group(1)), title
+    title = clean_title(match[2] or match[3])
+    return int(match[1]), None if is_non_chapter_title(title) else title
 
 
 def novel_buddy_candidate_from_anchor(anchor: Any, base_url: str) -> ChapterReport | None:
-    href = anchor.get("href")
-    if not isinstance(href, str) or not href or "%" in href:
+    link = _listing_chapter_link(anchor.get("href"), base_url, _NOVEL_BUDDY_HOSTS,
+                                r"/shadow-slave/chapter-([0-9]{1,5})-([a-z0-9]+(?:-[a-z0-9]+)*)/?")
+    if not link:
         return None
-
-    url = urljoin(base_url, href)
-    parsed_url = urlparse(url)
-    if (
-        parsed_url.scheme.casefold() != "https"
-        or (parsed_url.hostname or "").casefold() not in {"novelbuddy.me", "www.novelbuddy.me"}
-        or parsed_url.netloc.casefold() != (parsed_url.hostname or "").casefold()
-        or parsed_url.params or parsed_url.query or parsed_url.fragment
-    ):
+    url, path = link
+    chapter = int(path[1])
+    if chapter_validity_category(chapter) is not None:
         return None
-    path_match = re.fullmatch(
-        r"/shadow-slave/chapter-(\d{1,5})-([a-z0-9]+(?:-[a-z0-9]+)*)/?",
-        unquote(parsed_url.path), flags=re.IGNORECASE,
-    )
-    if not path_match:
-        return None
-    href_chapter = int(path_match.group(1))
-    parsed = parse_novel_buddy_chapter_text(anchor.get_text(" ", strip=True))
+    text = anchor.get_text(" ", strip=True)
+    parsed = parse_novel_buddy_chapter_text(text)
     if not parsed:
-        return ChapterReport("", href_chapter, None, url)
-
-    chapter, title = parsed
-    if href_chapter is not None and href_chapter != chapter:
+        # A missing label can use the canonical number. An explicit chapter
+        # label must corroborate the link, even when it supplies only a title.
+        if re.search(r"\b(?:Chapter(?=\b|\d)|Ch\.)", text, re.I):
+            title = _title_only_label(_NOVEL_BUDDY_TIME.sub("", text))
+            if not title or _title_slug(title) != path[2].casefold():
+                return None
+            return ChapterReport("", chapter, title, url)
+        return ChapterReport("", chapter, None, url)
+    number, title = parsed
+    if number != chapter or (title and _title_slug(title) != path[2].casefold()):
         return None
     return ChapterReport("", chapter, title, url)
 
 
 def _novel_buddy_title_candidate(anchor: Any, base_url: str) -> tuple[str, str] | None:
-    href = anchor.get("href")
-    if not isinstance(href, str) or not href or "%" in href:
+    link = _listing_chapter_link(anchor.get("href"), base_url, _NOVEL_BUDDY_HOSTS,
+                                r"/shadow-slave/chapter-([a-z]+(?:-[a-z]+)*)/?")
+    if not link:
         return None
-    try:
-        url = urljoin(base_url, href)
-        parsed = urlparse(url)
-        host = (parsed.hostname or "").casefold()
-    except (TypeError, ValueError):
-        return None
-    if (parsed.scheme != "https" or host not in {"novelbuddy.me", "www.novelbuddy.me"}
-            or parsed.netloc.casefold() != host or parsed.params or parsed.query or parsed.fragment):
-        return None
-    path = re.fullmatch(r"/shadow-slave/chapter-([a-z]+(?:-[a-z]+)*)/?", parsed.path, re.IGNORECASE)
-    title = _title_only_label(anchor.get_text(" ", strip=True))
-    if not path or not title or _title_slug(title) != path.group(1).casefold():
+    url, path = link
+    title = _title_only_label(_NOVEL_BUDDY_TIME.sub("", anchor.get_text(" ", strip=True)))
+    if not title or _title_slug(title) != path[1].casefold():
         return None
     return title, url
 
@@ -617,13 +614,23 @@ def parse_novel_buddy_candidates(
     expected_chapter: int | None = None, expected_title: str | None = None,
     previous_chapter: int | None = None, previous_title: str | None = None,
 ) -> list[ChapterReport]:
+    def numbered(anchor: Any) -> ChapterReport | None:
+        report = novel_buddy_candidate_from_anchor(anchor, base_url)
+        if report:
+            for number, title in ((expected_chapter, expected_title), (previous_chapter, previous_title)):
+                if report.chapter == number and title:
+                    slug = f"chapter-{number}-{_title_slug(title)}"
+                    if (not report.url.rstrip("/").casefold().endswith("/" + slug)
+                            or (report.title and _normalized_title(report.title) != _normalized_title(title))):
+                        return None
+        return report
+
     present, anchors = _semantic_section_anchors(soup, r"^\s*Newest\s*$")
     if not present:
-        return [candidate for anchor in soup.find_all("a", href=True)
-                if (candidate := novel_buddy_candidate_from_anchor(anchor, base_url))]
+        return [candidate for anchor in soup.find_all("a", href=True) if (candidate := numbered(anchor))]
     if not anchors:
         return []
-    first_numeric = novel_buddy_candidate_from_anchor(anchors[0], base_url)
+    first_numeric = numbered(anchors[0])
     if first_numeric:
         return [first_numeric]
     first = _novel_buddy_title_candidate(anchors[0], base_url)
@@ -642,7 +649,7 @@ def parse_novel_buddy_candidates(
     if (chapter_validity_category(previous_chapter) is not None
             or previous_chapter != expected_chapter - 1 or len(anchors) < 2):
         return []
-    predecessor = (novel_buddy_candidate_from_anchor(anchors[1], base_url)
+    predecessor = (numbered(anchors[1])
                    or _novel_buddy_title_report(anchors[1], base_url, expected_chapter,
                                                 expected_title, previous_chapter, previous_title))
     if not predecessor or predecessor.chapter != expected_chapter - 1:
@@ -664,7 +671,7 @@ def _novel_buddy_title_report(
 
 def _semantic_section_anchors(
     soup: BeautifulSoup, marker_pattern: str, *, require_unique: bool = True,
-    max_ancestors: int = 4, max_anchors: int = 12,
+    max_ancestors: int = 4, max_anchors: int | None = 12,
 ) -> tuple[bool, list[Any]]:
     """Find ordered anchors in a small, heading-delimited semantic section."""
     markers = soup.find_all(string=re.compile(marker_pattern, re.IGNORECASE))
@@ -687,9 +694,9 @@ def _semantic_section_anchors(
                     and item.get_text(" ", strip=True)
                     and not re.search(marker_pattern, item.get_text(" ", strip=True), re.IGNORECASE)):
                 break
-            if getattr(item, "name", None) == "a" and item.get("href") and item not in anchors:
+            if getattr(item, "name", None) == "a" and item.get("href") and (max_anchors is None or item not in anchors):
                 anchors.append(item)
-                if len(anchors) >= max_anchors:
+                if max_anchors is not None and len(anchors) >= max_anchors:
                     break
         if anchors:
             return True, anchors
@@ -736,41 +743,29 @@ def freewebnovel_candidate_from_anchor(
     anchor: Any, base_url: str, *, allow_title_only: bool = False,
 ) -> ChapterReport | None:
     """Parse a chapter only when its URL and visible label independently agree."""
-    href = anchor.get("href")
-    if not isinstance(href, str) or not href or "%" in href:
+    link = _listing_chapter_link(anchor.get("href"), base_url, ("freewebnovel.com", "www.freewebnovel.com"),
+                                r"/novel/shadow-slave/chapter-([0-9]{1,5})/?")
+    if not link:
         return None
-
-    url = urljoin(base_url, href)
-    parsed_url = urlparse(url)
-    if (
-        parsed_url.scheme != "https"
-        or parsed_url.netloc.casefold() not in {"freewebnovel.com", "www.freewebnovel.com"}
-        or parsed_url.params
-        or parsed_url.query
-        or parsed_url.fragment
-    ):
+    url, path = link
+    chapter = int(path[1])
+    if chapter_validity_category(chapter) is not None:
         return None
-
-    path_match = re.fullmatch(
-        r"/novel/shadow-slave/chapter-(\d{1,5})/?",
-        unquote(parsed_url.path),
-        flags=re.IGNORECASE,
-    )
-    if not path_match:
-        return None
-
     text = re.sub(r"\s+", " ", anchor.get_text(" ", strip=True)).strip()
-    text_match = re.fullmatch(r"Chapter\s+(\d{1,5})\s+(.+)", text, flags=re.IGNORECASE)
-    title_only = _title_only_label(text)
-    if text_match and int(text_match.group(1)) == int(path_match.group(1)):
-        title = clean_title(text_match.group(2))
-    elif allow_title_only and title_only and not parse_chapter_text(text):
-        title = title_only
+    numbered = re.fullmatch(r"Chapter\s+([0-9]{1,5})(?:\s*:\s*|\s+)(.+)", text, re.I)
+    if numbered:
+        if int(numbered[1]) != chapter:
+            return None
+        title = clean_title(numbered[2])
+    elif allow_title_only and not re.match(r"Chapter\s+\d", text, re.I) and not parse_chapter_text(text):
+        title = _title_only_label(text)
     else:
         return None
-    if not title or is_non_chapter_title(title):
+    if (not title or is_non_chapter_title(title)
+            or re.fullmatch(r"(?:pages?\s+\d+(?:\s+of\s+\d+)?|\d+(?:\.\d+)?\s*(?:[km]\s*)?"
+                            r"(?:views?|ratings?|votes?|comments?|words?))", title, re.I)):
         return None
-    return ChapterReport("", int(path_match.group(1)), title, url)
+    return ChapterReport("", chapter, title, url)
 
 
 def parse_freewebnovel_candidates(
@@ -779,74 +774,32 @@ def parse_freewebnovel_candidates(
     previous_chapter: int | None = None, previous_title: str | None = None,
 ) -> list[ChapterReport]:
     """Prefer canonical links scoped to FreeWebNovel's semantic latest section."""
-    def candidates(nodes: list[Any], *, allow_title_only: bool = False) -> list[ChapterReport]:
-        found: list[ChapterReport] = []
-        seen: set[tuple[int, str]] = set()
-        for node in nodes:
-            anchors = [node] if getattr(node, "name", None) == "a" else node.find_all("a", href=True)
-            for anchor in anchors:
-                candidate = freewebnovel_candidate_from_anchor(
-                    anchor, base_url, allow_title_only=allow_title_only,
-                )
-                if candidate and (candidate.chapter, candidate.url) not in seen:
-                    seen.add((candidate.chapter, candidate.url))
-                    found.append(candidate)
-        return found
-
     marker_pattern = r"^\s*(?:\d+\s+)?Latest\s+Chapters\b"
-    markers = soup.find_all(string=re.compile(marker_pattern, re.IGNORECASE))
+    markers = soup.find_all(string=re.compile(marker_pattern, re.I))
     if len(markers) > 1:
         return []
-    present, section_anchors = _semantic_section_anchors(soup, marker_pattern)
-    if (present and len(markers) == 1 and section_anchors
-            and (_has_title_context(expected_chapter, expected_title)
-                 or _has_title_context(previous_chapter, previous_title))):
-        current = freewebnovel_candidate_from_anchor(section_anchors[0], base_url, allow_title_only=True)
-        if current:
-            return [current]
-        return []
-    for marker in markers:
-        heading = marker.parent
-        if not heading:
-            continue
-        scopes = [heading, *heading.find_next_siblings(limit=1)]
-        parent = heading.parent
-        if (len(markers) == 1 and (
-                (chapter_validity_category(expected_chapter) is None and _normalized_title(expected_title))
-                or (chapter_validity_category(previous_chapter) is None and _normalized_title(previous_title)))):
-            anchors: list[Any] = []
-            for scope in scopes + ([parent] if parent else []):
-                for anchor in ([scope] if getattr(scope, "name", None) == "a" else scope.find_all("a", href=True)):
-                    if anchor not in anchors:
-                        anchors.append(anchor)
-            if anchors:
-                first = anchors[0]
-                current = freewebnovel_candidate_from_anchor(
-                    first, base_url, allow_title_only=True,
-                )
-                if current:
-                    return [current]
-                href_candidate = _canonical_slug_chapter_url(
-                    first.get("href"), base_url, {"freewebnovel.com", "www.freewebnovel.com"},
-                    r"/novel/shadow-slave/chapter-(\d{1,5})/?",
-                )
-                title = _title_only_label(first.get_text(" ", strip=True))
-                visible_number = parse_chapter_text(first.get_text(" ", strip=True))
-                if (href_candidate and href_candidate.chapter == expected_chapter and title
-                        and not visible_number
-                        and _normalized_title(title) == _normalized_title(expected_title)):
-                    return [ChapterReport("", expected_chapter, title, href_candidate.url)]
-        nearby = candidates(scopes, allow_title_only=True)
-        if nearby:
-            return nearby
-        if parent and getattr(parent, "name", None) not in {"body", "html", "[document]"}:
-            scoped = candidates([parent], allow_title_only=True)
-            if scoped:
-                return scoped
+    if markers:
+        marker = markers[0]
+        section = marker.find_parent("section")
+        _, anchors = _semantic_section_anchors(soup, marker_pattern, max_anchors=None)
+        if section:
+            anchors = [anchor for anchor in anchors if any(parent is section for parent in anchor.parents)]
+        elif not anchors:
+            # Some templates put the heading and list directly under body.
+            listing = marker.parent.find_next_sibling()
+            if listing and listing.name in {"div", "ul", "ol", "a"} and not listing.find(re.compile(r"^h[1-6]$")):
+                anchors = [listing] if listing.name == "a" else listing.find_all("a", href=True)
+        if _has_title_context(expected_chapter, expected_title) or _has_title_context(previous_chapter, previous_title):
+            anchors = anchors[:1]
+    else:
+        anchors = soup.find_all("a", href=True)
 
-    # Some templates omit a usable section wrapper. This fallback remains limited
-    # to canonical Shadow Slave URLs whose visible chapter and title validate.
-    return candidates([soup])
+    found: dict[tuple[int, str], ChapterReport] = {}
+    for anchor in anchors:
+        candidate = freewebnovel_candidate_from_anchor(anchor, base_url, allow_title_only=bool(markers))
+        if candidate:
+            found.setdefault((candidate.chapter, candidate.url), candidate)
+    return list(found.values())
 
 
 def _canonical_slug_chapter_url(
@@ -1846,11 +1799,15 @@ def _confirm_novel_buddy_chapter_page(
     confirmations: list[str] = []
     for heading in soup.find_all("h1"):
         text = re.sub(r"\s+", " ", heading.get_text(" ", strip=True)).strip()
-        match = re.fullmatch(r"Shadow\s+Slave\s*-\s*Chapter\s+(.+)", text, re.IGNORECASE)
+        match = re.fullmatch(r"(.+?)\s*-\s*Chapter\s+(.+)", text, re.IGNORECASE)
         if not match:
+            if parse_chapter_text(text):
+                raise ParseError("chapter_page_confirmation_failed")
             continue
-        title = clean_title(match.group(1))
-        numbered = parse_chapter_text(f"Chapter {match.group(1)}")
+        if match[1].strip().casefold() != "shadow slave":
+            raise ParseError("chapter_page_confirmation_failed")
+        title = clean_title(match[2])
+        numbered = parse_chapter_text(f"Chapter {match[2]}")
         if numbered:
             raise ParseError("chapter_page_confirmation_failed")
         if not title or not _normalized_title(title):

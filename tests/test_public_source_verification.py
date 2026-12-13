@@ -13,6 +13,8 @@ from unittest.mock import call, patch
 
 import requests
 
+from retained_source_fixture import RetainedParserCase
+
 from shadow_slave_monitor import monitor, parsers
 from shadow_slave_monitor.config import PUBLIC_SITES
 from shadow_slave_monitor.diagnostics import diagnostic_summary
@@ -27,7 +29,7 @@ from test_public_api_repair import (
 )
 
 
-class ReaderVerificationTests(unittest.TestCase):
+class ReaderVerificationTests(RetainedParserCase):
     def check(self, listing=None, detail=None):
         listing = chapter_page(3211, "Chapter 3211 The Queen's Riddle") if listing is None else listing
         detail = reader_detail(3211, "Chapter 3211 The Queen's Riddle") if detail is None else detail
@@ -120,7 +122,7 @@ class ReaderVerificationTests(unittest.TestCase):
             self.assertNotIn("secret", diagnostic_summary(SOURCE, caught.exception))
 
 
-class VerifiedSourceIntegrationTests(unittest.TestCase):
+class VerifiedSourceIntegrationTests(RetainedParserCase):
     def api(self, site, url):
         documents = {IDENTITY_URL: IDENTITY, CHAPTERS_URL: chapter_page(3210, "Chapter 3210 Fear of Hope"),
                      CHAPTERS_URL + "/3210/read": reader_detail(3210, "Chapter 3210 Fear of Hope")}

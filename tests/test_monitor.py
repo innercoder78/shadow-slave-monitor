@@ -63,9 +63,9 @@ def run_main_with_state(state: dict, *, first: bool = False, allow_system_exit: 
 class PublicSourceFailureLoggingTests(unittest.TestCase):
     def test_new_optional_source_failure_does_not_hide_healthy_source(self) -> None:
         failed = next(site for site in PUBLIC_SITES if site.name == "NovelFull")
-        good = next(site for site in PUBLIC_SITES if site.name == "Chikari")
-        report = ChapterReport("Chikari", 3182, "Plight of Gods",
-                               "https://chikari.moe/novels/shadow-slave/3182")
+        good = next(site for site in PUBLIC_SITES if site.name == "ShadowSlave.Space")
+        report = ChapterReport(good.name, 3182, "Plight of Gods",
+                               "https://shadowslave.space/chapters/3182")
 
         def check(site: SourceConfig) -> ChapterReport:
             if site is failed:
@@ -544,7 +544,7 @@ class StateMigrationTests(unittest.TestCase):
         self.assertEqual(validate_state(migrated)["public_source_failures"], {})
 
     def test_malformed_parser_revision_is_rejected(self) -> None:
-        for value in (None, True, False, 0, -1, "2", 2.0, [], {}):
+        for value in (None, True, False, 0, -1, PUBLIC_SOURCE_PARSER_REVISION + 1, "2", 2.0, [], {}):
             state = base_state()
             state["public_source_failure_revision"] = value
             with self.subTest(value=value), self.assertRaises(StateError):

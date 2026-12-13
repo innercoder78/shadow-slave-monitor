@@ -179,11 +179,9 @@ particular outbound IP. No public runner IP addresses are collected or logged.
 None of these results activates a source or validates a complete production
 integration. Production source activation requires a separate review.
 
-The parser revision is unchanged. Revision 7 enabled-source failure counters
-remain intact; earlier revisions retain their existing reset behavior. Only the
-retained formerly enabled diagnostic identity can migrate disabled counters.
-Unconfigured failure-counter identities now fail closed in every revision; old
-state files containing them require explicit operator reconciliation before loading.
+The inactive-source mode has a fixed two-source inventory. Disabling another
+integration in production does not add it to this mode. For the revision-specific
+failure-counter rules, see [state schema retirement](state-schema-retirement.md).
 Pending notification attribution and retry metadata remain intact. Unknown
 notification sources display their recorded names without stored chapter URLs.
 Configured general URLs and target-specific links retain their existing behavior.
