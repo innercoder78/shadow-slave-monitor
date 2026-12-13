@@ -15,6 +15,8 @@ from unittest.mock import Mock, call, patch
 
 import requests
 
+from retained_source_fixture import RetainedParserCase
+
 from shadow_slave_monitor import monitor, parsers
 from shadow_slave_monitor.config import PUBLIC_SITES, PUBLIC_SOURCE_PARSER_REVISION
 from shadow_slave_monitor.diagnostics import HtmlDocument, ResponseMetadata, diagnostic_summary
@@ -24,7 +26,7 @@ from shadow_slave_monitor.notifications import pending_from_report
 from shadow_slave_monitor.state_manager import load_state, save_state, validate_state
 
 
-SOURCE = next(s for s in PUBLIC_SITES if s.name == "Chikari")
+SOURCE = RetainedParserCase.source
 IDENTITY_URL = "https://chikari.moe/api/series/shadow-slave"
 CHAPTERS_URL = "https://chikari.moe/api/novels/shadow-slave/chapters"
 SHELL = ('<html><head><title>chikari.moe</title></head>'
@@ -56,7 +58,7 @@ def waiting_state():
             "updated_at": "2026-10-09T00:00:00+00:00"}
 
 
-class PublicAPIParserTests(unittest.TestCase):
+class PublicAPIParserTests(RetainedParserCase):
     def check(self, data=None, identity=None):
         documents = [json.dumps(IDENTITY if identity is None else identity),
                      json.dumps(chapter_page() if data is None else data),
@@ -220,7 +222,7 @@ class PublicAPITransportTests(unittest.TestCase):
         self.assertEqual(caught.exception.attempts, 3)
 
 
-class PublicAPIIntegrationTests(unittest.TestCase):
+class PublicAPIIntegrationTests(RetainedParserCase):
     def test_recovery_success_resets_only_the_recovered_source_failures(self):
         peer = next(site for site in PUBLIC_SITES if site.name == "ReadNovelFull")
         failures = {SOURCE.name: 4, peer.name: 4}

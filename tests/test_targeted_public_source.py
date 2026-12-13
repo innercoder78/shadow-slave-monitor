@@ -27,7 +27,7 @@ from shadow_slave_monitor.state_manager import initial_state, validate_source_co
 
 CONFIG = PUBLIC_SITES[-1]
 ENABLED = replace(CONFIG, enabled=True)
-OTHER = PUBLIC_SITES[0]
+OTHER = next(site for site in PUBLIC_SITES if site.name == "NovelFull")
 PARAGRAPHS = (
     "The cartographer opened a wooden box beside the workshop window. Inside lay a brass compass, "
     "several folded maps, and a small green stone. Morning sunlight crossed the table while distant "
@@ -95,7 +95,7 @@ class TargetPageTests(unittest.TestCase):
         self.assertEqual((CONFIG.name, CONFIG.url, CONFIG.enabled, CONFIG.allowed_hosts),
                          ("Rentry", "https://rentry.co/", True, ("rentry.co",)))
         self.assertEqual(PUBLIC_SITE_ORDER["Rentry"], 11)
-        self.assertEqual(sum(site.enabled for site in PUBLIC_SITES[:-1]), 9)
+        self.assertEqual(sum(site.enabled for site in PUBLIC_SITES[:-1]), 7)
 
     def test_generates_only_requested_canonical_candidate(self):
         for chapter, title in ((3224, "First Thunder"), (3225, "The Fourth Warrior")):

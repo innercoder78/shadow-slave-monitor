@@ -11,9 +11,19 @@ The historical cursor must have exactly the old chapter/URL fields, a valid
 chapter, an allowed HTTPS host, the historical series path, and a matching
 numbered chapter slug. Unknown identities, malformed fields, contradictory URLs,
 invalid counters, incompatible revisions, missing history, and disagreement
-between the retained and historical inventory fail closed. Existing older
-parser-revision resets retain their prior behavior; current suppression counters
-for every remaining source are preserved.
+between the retained and historical inventory fail closed. The comparison
+accounts for the two documented enabled-to-disabled transitions in revision 10.
+The immutable configuration still supplies their historical hosts and URLs.
+
+Revision 10 validates each counter against its revision's inventory and the
+integer range 1 through 4 before discarding any. For revision 9 it removes only
+the two newly disabled counters and the two repaired listing parsers' counters.
+The latter can reflect rejected colon-delimited labels or timestamped title-only
+rows. Revisions 7 and 8 also invalidate the target-only parser's counter as in
+revision 9. States preceding revision 7 retain the original reset after
+validation. A current state with a disabled counter or an unsupported future
+revision fails validation. Repeated validation preserves current enabled counters.
+Parser-revision migration alone is saved with the next operational change.
 
 Loading state is read-only, including diagnostics. The monitor records whether
 retirement needs persistence, and saves the cleaned state even if that run makes

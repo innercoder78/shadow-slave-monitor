@@ -18,8 +18,8 @@ from shadow_slave_monitor.state_manager import StateError, initial_state, valida
 
 ROOT = Path(__file__).resolve().parents[1]
 ENABLED = (
-    "Chikari", "Telegram", "Novel Buddy", "ShadowSlave.Space", "FreeWebNovel",
-    "SSNovel", "NovelFull", "ReadNovelFull", "FreeWebNovel.net", "Rentry",
+    "Telegram", "Novel Buddy", "ShadowSlave.Space", "FreeWebNovel",
+    "NovelFull", "ReadNovelFull", "FreeWebNovel.net", "Rentry",
 )
 
 
@@ -33,7 +33,10 @@ class StateSchemaRetirementTests(unittest.TestCase):
         return state
 
     def inventory(self):
-        inventory = {site.name: (site.url, site.enabled, site.allowed_hosts) for site in PUBLIC_SITES}
+        inventory = {
+            site.name: (site.url, site.enabled or site.name in {"Chikari", "SSNovel"}, site.allowed_hosts)
+            for site in PUBLIC_SITES
+        }
         inventory["Archived Source"] = ("https://archived.example/novel/shadow-slave/", True,
                                         ("archived.example",))
         return inventory
@@ -44,9 +47,9 @@ class StateSchemaRetirementTests(unittest.TestCase):
 
     def test_exact_enabled_inventory_and_order(self):
         self.assertEqual(tuple(site.name for site in PUBLIC_SITES if site.enabled), ENABLED)
-        self.assertEqual(len(ENABLED), 10)
+        self.assertEqual(len(ENABLED), 8)
         self.assertEqual(tuple(site.name for site in PUBLIC_SITES if not site.enabled),
-                         ("Novel Phoenix", "NovelPing"))
+                         ("Chikari", "Novel Phoenix", "NovelPing", "SSNovel"))
 
     def test_unconfigured_dispatch_fails_before_network(self):
         source = SourceConfig("Archived Source", "https://archived.example/", True,
@@ -63,6 +66,9 @@ class StateSchemaRetirementTests(unittest.TestCase):
         state = json.loads(before)
         self.assertNotIn("source_positions", state)
         expected = copy.deepcopy(state)
+        if state["public_source_failure_revision"] == 9:
+            for name in ("Chikari", "SSNovel", "Novel Buddy", "FreeWebNovel"):
+                expected["public_source_failures"].pop(name, None)
         expected["public_source_failure_revision"] = PUBLIC_SOURCE_PARSER_REVISION
         self.assertEqual(validate_state(state), expected)
         self.assertEqual(path.read_bytes(), before)
@@ -107,7 +113,7 @@ class StateSchemaRetirementTests(unittest.TestCase):
                        latest_webnovel_title="New authoritative title", mode="watch_free_sites",
                        target_chapter=3231, target_title="Current target title",
                        target_url="https://www.webnovel.com/target", webnovel_failure_cycle=100,
-                       webnovel_success_cycle=101, public_source_failures={"Chikari": 3, "NovelFull": 2},
+                       webnovel_success_cycle=101, public_source_failures={"Telegram": 3, "NovelFull": 2},
                        updated_at="2026-10-28T12:00:00+00:00")
         current["pending_notification"] = pending_from_report(
             3229, ChapterReport("Telegram", 3230, "Pending title", "https://t.me/s/shadow_slave_fastes"))
@@ -125,7 +131,7 @@ class StateSchemaRetirementTests(unittest.TestCase):
         current = copy.deepcopy(base)
         current.update(latest_url="https://t.me/s/shadow_slave_fastes",
                        webnovel_failures=4, webnovel_failure_cycle=100,
-                       emergency_last_check_ok=True, public_source_failures={"Chikari": 4},
+                       emergency_last_check_ok=True, public_source_failures={"Telegram": 4},
                        emergency_provenance={"source": "Telegram", "chapter": 3228,
                                              "evidence_url": "https://telegra.ph/3228-Synthetic"})
         for recovered in (False, True):
@@ -164,7 +170,7 @@ class StateSchemaRetirementTests(unittest.TestCase):
         state["source_positions"] = {"Archived Source": {
             "chapter": 3193,
             "url": "https://archived.example/novel/shadow-slave/chapter-3193-baseline/"}}
-        state["public_source_failures"] = {"Archived Source": 4, "Chikari": 3}
+        state["public_source_failures"] = {"Archived Source": 4, "Telegram": 3}
         expected = copy.deepcopy(state)
         del expected["source_positions"]
         del expected["public_source_failures"]["Archived Source"]

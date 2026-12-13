@@ -20,10 +20,10 @@ from shadow_slave_monitor.notifications import merge_pending, NotificationDelive
 
 # Synthetic unconfigured identities exercise rejection without integration aliases.
 UNCONFIGURED = ("Archived Source", "Former Source", "Unknown")
-DISABLED = ("Novel Phoenix", "NovelPing")
+DISABLED = ("Chikari", "Novel Phoenix", "NovelPing", "SSNovel")
 ENABLED = [
-    "Chikari", "Telegram", "Novel Buddy", "ShadowSlave.Space", "FreeWebNovel",
-    "SSNovel", "NovelFull", "ReadNovelFull", "FreeWebNovel.net", "Rentry",
+    "Telegram", "Novel Buddy", "ShadowSlave.Space", "FreeWebNovel",
+    "NovelFull", "ReadNovelFull", "FreeWebNovel.net", "Rentry",
 ]
 
 
@@ -31,15 +31,18 @@ class InactiveInventoryTests(unittest.TestCase):
     def test_exact_inventory_order_and_disabled_references(self):
         state_manager.validate_source_config()
         self.assertEqual([site.name for site in PUBLIC_SITES], [
-            *ENABLED[:5], *DISABLED, *ENABLED[5:],
+            "Chikari", *ENABLED[:4], "Novel Phoenix", "NovelPing", "SSNovel", *ENABLED[4:],
         ])
         self.assertEqual([site.name for site in PUBLIC_SITES if site.enabled], ENABLED)
         self.assertEqual(PUBLIC_SITE_ORDER, {site.name: i for i, site in enumerate(PUBLIC_SITES)})
         self.assertEqual([site for site in PUBLIC_SITES if not site.enabled], [
+            SourceConfig("Chikari", "https://chikari.moe/novels/shadow-slave", False,
+                         ("chikari.moe", "www.chikari.moe")),
             SourceConfig("Novel Phoenix", "https://novelphoenix.com/novel/shadow-slave/chapters", False,
                          ("novelphoenix.com", "www.novelphoenix.com")),
             SourceConfig("NovelPing", "https://novelping.com/book/shadow-slave", False,
                          ("novelping.com", "www.novelping.com")),
+            SourceConfig("SSNovel", "https://ssnovel.app", False, ("ssnovel.app", "www.ssnovel.app")),
         ])
 
     def test_regular_and_recovery_checks_only_schedule_enabled_sources(self):
@@ -62,7 +65,7 @@ class InactiveInventoryTests(unittest.TestCase):
                 self.assertEqual(result.status, Health.HEALTHY)
                 aggregate = monitor.aggregate_reports_for_chapter(reports, 3224)
                 self.assertEqual(aggregate.source, ", ".join(ENABLED))
-                self.assertEqual(aggregate.url, PUBLIC_SITES[0].url)
+                self.assertEqual(aggregate.url, next(s.url for s in PUBLIC_SITES if s.name == ENABLED[0]))
                 self.assertIsNone(monitor.aggregate_reports_for_chapter(reports, 3225))
                 notify.assert_not_called()
 
@@ -99,12 +102,29 @@ class PreviousInventoryMigrationTests(unittest.TestCase):
                      target_chapter=3226, target_title="Target", target_url="https://www.webnovel.com/target",
                      public_source_failure_revision=7, webnovel_success_cycle=99,
                      updated_at="2026-10-25T12:00:00+00:00")
-        state["public_source_failures"] = {"Novel Phoenix": 4, "Chikari": 2}
+        state["public_source_failures"] = {"Novel Phoenix": 4, "Chikari": 3, "SSNovel": 4, "Telegram": 2}
         state["pending_notification"] = merge_pending(
             None, 3224, ChapterReport("Former Source", 3225, "Pending", "https://retired.example/"),
             NotificationDeliveryError("http_error", 503, 600),
         )
         return state
+
+    def test_revision_nine_selective_migration_keeps_history_and_pending_retry(self):
+        previous = self.previous_state()
+        previous.update(public_source_failure_revision=9, public_source_failures={
+            "Chikari": 4, "SSNovel": 2, "Novel Buddy": 3, "FreeWebNovel": 1,
+            "Telegram": 4, "Rentry": 3, "FreeWebNovel.net": 2, "NovelFull": 1,
+        })
+        previous["pending_notification"].update(sources=["Chikari", "SSNovel"], url="https://ssnovel.app")
+        expected = copy.deepcopy(previous)
+        expected.update(public_source_failure_revision=PUBLIC_SOURCE_PARSER_REVISION,
+                        public_source_failures={"Telegram": 4, "Rentry": 3, "FreeWebNovel.net": 2, "NovelFull": 1})
+        clean = state_manager.validate_state(previous)
+        self.assertEqual(clean, expected)
+        self.assertEqual(report_from_pending(clean["pending_notification"])[1].source, "Chikari, SSNovel")
+        self.assertEqual(state_manager.validate_state(clean), clean)
+        clean["public_source_failures"].update({"Novel Buddy": 4, "FreeWebNovel": 4})
+        self.assertEqual(state_manager.validate_state(clean), clean)
 
     def test_previous_state_load_preserves_all_other_fields_and_pending_retry(self):
         previous = self.previous_state()
@@ -117,7 +137,7 @@ class PreviousInventoryMigrationTests(unittest.TestCase):
             self.assertFalse(first)
             self.assertEqual(path.read_bytes(), original)
         self.assertEqual(previous, before)
-        self.assertEqual(clean["public_source_failures"], {"Chikari": 2})
+        self.assertEqual(clean["public_source_failures"], {"Telegram": 2})
         self.assertEqual(clean["public_source_failure_revision"], PUBLIC_SOURCE_PARSER_REVISION)
         for key in previous.keys() - {"public_source_failures", "public_source_failure_revision"}:
             self.assertEqual(clean[key], previous[key], key)
@@ -200,8 +220,8 @@ class PreviousInventoryMigrationTests(unittest.TestCase):
                 self.assertEqual(clean["pending_notification"], previous["pending_notification"])
 
     def test_malformed_or_unknown_counters_fail_even_during_migration(self):
-        for revision in (None, 6, 7, PUBLIC_SOURCE_PARSER_REVISION):
-            for name in (*UNCONFIGURED, *DISABLED, "Chikari"):
+        for revision in (None, 6, 7, 8, 9, PUBLIC_SOURCE_PARSER_REVISION):
+            for name in (*UNCONFIGURED, *DISABLED, "FreeWebNovel", "Novel Buddy", "Telegram"):
                 for count in (True, False, 0, -1, 5, "1", 1.0, None, [], {}):
                     with self.subTest(revision=revision, name=name, count=count):
                         state = self.previous_state()
@@ -282,11 +302,11 @@ class PreviousInventoryMigrationTests(unittest.TestCase):
                 state_manager.save_state(clean, path)
             write.assert_not_called()
             self.assertEqual(path.read_bytes(), before)
-            clean["public_source_failures"]["Chikari"] = 3
+            clean["public_source_failures"]["Telegram"] = 3
             state_manager.save_state(clean, path)
             saved = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(saved["public_source_failure_revision"], PUBLIC_SOURCE_PARSER_REVISION)
-            self.assertEqual(saved["public_source_failures"], {"Chikari": 3})
+            self.assertEqual(saved["public_source_failures"], {"Telegram": 3})
             self.assertEqual(saved["pending_notification"], clean["pending_notification"])
 
     def test_monitor_startup_migration_does_not_advance_or_duplicate_pending_delivery(self):

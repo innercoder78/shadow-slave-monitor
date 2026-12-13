@@ -187,7 +187,7 @@ class StateWriterPersistenceTests(unittest.TestCase):
             current = json.loads(json.dumps(legacy))
             current.update(latest_seen=3229, latest_webnovel=3229, latest_title="New delivered",
                            latest_webnovel_title="New authoritative", latest_url="https://rentry.co/3229ss",
-                           public_source_failures={"Chikari": 3}, updated_at="2026-10-28T12:00:00+00:00")
+                           public_source_failures={"Telegram": 3}, updated_at="2026-10-28T12:00:00+00:00")
             self.write_json(repo / state_file, current)
             self.run_git(repo, "add", state_file)
             self.run_git(repo, "commit", "-m", "Update state")

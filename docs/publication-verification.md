@@ -51,9 +51,10 @@ five-minute windows beginning every thirty minutes. Content becoming valid while
 suppressed may therefore wait for the next recovery window (and an actual monitor
 run in that window). Successful verification clears the count normally.
 
-Parser revision 9 removes only the changed source's counts when migrating from
+Parser revision 9 removed only the changed source's counts when migrating from
 revisions 7/8, preserving other counts and delivery history. Older revisions keep
-their previous reset behavior. No production state file is edited by this change.
+their previous reset behavior. Revision 10 carries this rule forward when reading
+revisions 7/8. See [state schema retirement](state-schema-retirement.md).
 
 Synthetic regression coverage lives in `tests/test_targeted_public_source.py`.
 All delivery tests use mocks; development must not send production notifications.

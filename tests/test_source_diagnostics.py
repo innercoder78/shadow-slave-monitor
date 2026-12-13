@@ -11,6 +11,8 @@ from unittest.mock import Mock, patch
 
 import requests
 
+from retained_source_fixture import RetainedParserCase
+
 from shadow_slave_monitor import diagnose_source, monitor, parsers, state_manager
 from shadow_slave_monitor.config import PUBLIC_SITES, SourceConfig
 from shadow_slave_monitor.diagnostics import (
@@ -214,8 +216,7 @@ class DiagnosticCodeTests(unittest.TestCase):
         self.assertEqual(safe_exception_details(policy_error), 'reason=http_policy_error')
 
 
-class ParserDiagnosticTests(unittest.TestCase):
-    source = next(site for site in PUBLIC_SITES if site.name == 'Chikari')
+class ParserDiagnosticTests(RetainedParserCase):
 
     def failed_check(self, html, source=None):
         with patch('shadow_slave_monitor.parsers.fetch_html', return_value=html), self.assertRaises(ParseError) as caught:
@@ -373,7 +374,7 @@ class ManualDiagnosticTests(unittest.TestCase):
         self.state = state_manager.initial_state()
         self.state.update(latest_seen=3173, latest_webnovel=3174, target_chapter=3174,
                           mode='watch_free_sites', target_title='Next Title', latest_title='Previous Title')
-        self.state['public_source_failures'] = {'Chikari': 4}
+        self.state['public_source_failures'] = {'NovelFull': 4}
         self.path.write_text(json.dumps(self.state), encoding='utf-8')
         self.original = self.path.read_bytes()
 
@@ -382,10 +383,10 @@ class ManualDiagnosticTests(unittest.TestCase):
         self.assertEqual([file.name for file in self.path.parent.iterdir()], ['state.json'])
 
     def test_manual_success_bypasses_suppression_and_does_not_notify_or_write(self):
-        report = ChapterReport('Chikari', 3174, 'private title secret', 'https://chikari.moe/private?token=secret')
+        report = ChapterReport('NovelFull', 3174, 'private title secret', 'https://novelfull.com/private?token=secret')
         loaded = copy.deepcopy(self.state)
         def check(site, *context):
-            self.assertEqual(site.name, 'Chikari')
+            self.assertEqual(site.name, 'NovelFull')
             self.assertEqual(context, (3174, 'Next Title', 3173, 'Previous Title'))
             return report
         with patch.object(diagnose_source, 'load_state', return_value=(loaded, False)), \
@@ -393,7 +394,7 @@ class ManualDiagnosticTests(unittest.TestCase):
              patch('shadow_slave_monitor.notifications.send_new_chapter') as notify, \
              patch.object(state_manager, 'save_state') as save, \
              patch.object(state_manager, 'atomic_write_json') as write, self.assertLogs(level='INFO') as captured:
-            self.assertEqual(diagnose_source.diagnose_source('Chikari', state_path=self.path), 0)
+            self.assertEqual(diagnose_source.diagnose_source('NovelFull', state_path=self.path), 0)
         checker.assert_called_once()
         notify.assert_not_called()
         save.assert_not_called()
@@ -424,12 +425,12 @@ class ManualDiagnosticTests(unittest.TestCase):
             self.assertNotIn(forbidden, summary)
 
     def test_manual_real_parser_with_mocked_network_never_writes_or_notifies(self):
-        result = response(200, CHALLENGE, url=ParserDiagnosticTests.source.url)
+        result = response(200, CHALLENGE, url='https://novelfull.com/shadow-slave.html')
         with patch('requests.Session.get', return_value=result), \
              patch('shadow_slave_monitor.notifications.send_new_chapter') as notify, \
              patch.object(state_manager, 'save_state') as save, \
              patch.object(state_manager, 'atomic_write_json') as write, self.assertLogs(level='WARNING') as captured:
-            self.assertEqual(diagnose_source.diagnose_source('Chikari', state_path=self.path), 0)
+            self.assertEqual(diagnose_source.diagnose_source('NovelFull', state_path=self.path), 0)
         notify.assert_not_called()
         save.assert_not_called()
         write.assert_not_called()
@@ -442,7 +443,7 @@ class ManualDiagnosticTests(unittest.TestCase):
                       requests.Timeout('private secret'), requests.HTTPError('private secret')):
             with self.subTest(error=type(error).__name__), patch.object(diagnose_source, 'check_public_site', side_effect=error), \
                  self.assertLogs(level='WARNING') as captured:
-                self.assertEqual(diagnose_source.diagnose_source('Chikari', state_path=self.path), 0)
+                self.assertEqual(diagnose_source.diagnose_source('NovelFull', state_path=self.path), 0)
             self.assertNotIn('secret', '\n'.join(captured.output))
             self.assert_unchanged()
 
@@ -453,7 +454,7 @@ class ManualDiagnosticTests(unittest.TestCase):
                  patch('shadow_slave_monitor.notifications.send_new_chapter') as notify, \
                  patch.object(state_manager, 'save_state') as save, \
                  patch.object(state_manager, 'atomic_write_json') as write, self.assertLogs(level='ERROR') as captured:
-                self.assertEqual(diagnose_source.diagnose_source('Chikari', state_path=self.path), 2)
+                self.assertEqual(diagnose_source.diagnose_source('NovelFull', state_path=self.path), 2)
             notify.assert_not_called()
             save.assert_not_called()
             write.assert_not_called()
@@ -464,8 +465,8 @@ class ManualDiagnosticTests(unittest.TestCase):
                 self.assertNotIn(forbidden, output)
 
     def test_invalid_names_and_unsafe_input_never_check_network_or_echo_input(self):
-        for name in ('', 'chikari', ' Chikari ', 'WebNovel', 'Chikari; touch secret',
-                     '$(touch secret)', 'Chikari\n::warning::secret', '"; echo secret; #'):
+        for name in ('', 'novelfull', ' NovelFull ', 'WebNovel', 'NovelFull; touch secret',
+                     '$(touch secret)', 'NovelFull\n::warning::secret', '"; echo secret; #'):
             with self.subTest(name=name), patch.object(diagnose_source, 'check_public_site') as checker, \
                  patch.object(diagnose_source, 'load_state') as load, self.assertLogs(level='ERROR') as captured:
                 self.assertEqual(diagnose_source.diagnose_source(name, state_path=self.path), 2)
@@ -483,12 +484,12 @@ class ManualDiagnosticTests(unittest.TestCase):
     def test_invalid_state_and_unexpected_errors_fail_safely(self):
         self.path.write_text('{invalid secret', encoding='utf-8')
         with patch.object(diagnose_source, 'check_public_site') as checker, self.assertLogs(level='ERROR') as captured:
-            self.assertEqual(diagnose_source.diagnose_source('Chikari', state_path=self.path), 2)
+            self.assertEqual(diagnose_source.diagnose_source('NovelFull', state_path=self.path), 2)
         checker.assert_not_called()
         self.assertNotIn('secret', '\n'.join(captured.output))
         self.path.write_bytes(self.original)
         with patch.object(diagnose_source, 'check_public_site', side_effect=RuntimeError('private secret')), self.assertLogs(level='ERROR') as captured:
-            self.assertEqual(diagnose_source.diagnose_source('Chikari', state_path=self.path), 2)
+            self.assertEqual(diagnose_source.diagnose_source('NovelFull', state_path=self.path), 2)
         self.assertNotIn('secret', '\n'.join(captured.output))
         self.assert_unchanged()
 
