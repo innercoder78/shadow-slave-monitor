@@ -108,6 +108,13 @@ polling, recovery probes, failure reporting and enabled-source diagnostics use
 only enabled entries. The isolated runner continues to check its original two
 references.
 
+For listings with canonical `/novel/shadow-slave/chapter-N` URLs, numbered and
+title-only labels must agree with the trusted target or previous title whenever
+the chapter number matches. Comparison uses the existing title normalization and preserves
+punctuation within titles. Conflicting labels for the same chapter disqualify it,
+even when one label matches. A rejected latest entry cannot use a catalog link
+as confirmation. Other enabled sources can still report the chapter.
+
 Parser revision 10 validates historical failure counts before dropping counters
 for the two newly disabled integrations. It also clears old suppression for the
 two repaired listing parsers, so they can be checked at the next eligible poll.

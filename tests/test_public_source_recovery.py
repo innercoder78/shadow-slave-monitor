@@ -271,6 +271,20 @@ class RecoveryProbeTests(unittest.TestCase):
             self.assertEqual(result.degraded_reasons, [])
             self.assertCountEqual([c.args[0].name for c in fetch.call_args_list], list(pages) * 2)
 
+    def test_contradictory_title_leaves_healthy_peer_available_for_aggregation(self):
+        pages = {"FreeWebNovel": '<a href="/novel/shadow-slave/chapter-3268">Chapter 3268: Wrong Title</a>',
+                 "NovelFull": '<a href="/shadow-slave/chapter-3268.html">Chapter 3268 Crossroads</a>'}
+        sites = tuple(site for site in PUBLIC_SITES if site.name in pages)
+        result, failures = RunResult(), {}
+        with patch.object(monitor, "PUBLIC_SITES", sites), \
+             patch.object(monitor, "public_source_recovery_window_open", return_value=False), \
+             patch("shadow_slave_monitor.parsers.fetch_html", side_effect=lambda site: pages[site.name]):
+            reports = monitor.check_public_sites(result, failures, 3268, "Crossroads")
+        self.assertEqual(failures, {"FreeWebNovel": 1})
+        self.assertEqual(result.degraded_reasons, ["optional public sources failed: FreeWebNovel"])
+        aggregate = monitor.aggregate_reports_for_chapter(reports, 3268)
+        self.assertEqual((aggregate.source, aggregate.title), ("NovelFull", "Crossroads"))
+
     def test_failed_recovery_probe_degrades_once_and_remains_capped(self) -> None:
         healthy = SourceConfig("Healthy", "https://healthy.example", True, ("healthy.example",))
         report = ChapterReport("Healthy", 3189, None, "https://healthy.example/chapter-3189")

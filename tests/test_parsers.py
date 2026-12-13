@@ -7,7 +7,7 @@ from bs4 import BeautifulSoup
 
 from retained_source_fixture import RetainedParserCase
 
-from shadow_slave_monitor.config import PUBLIC_SITES, SourceConfig
+from shadow_slave_monitor.config import PUBLIC_SITES, TITLE_MAX_LENGTH, SourceConfig
 from shadow_slave_monitor.models import ChapterReport
 from shadow_slave_monitor.parsers import (
     ParseError,
@@ -503,6 +503,64 @@ class FreeWebNovelParserTests(unittest.TestCase):
             with self.subTest(delimiter=delimiter):
                 report = self.check(html)
                 self.assertEqual((report.chapter, report.title), (3268, title))
+
+    def test_trusted_target_and_previous_titles_apply_to_each_label_format(self) -> None:
+        context = (3268, "Crossroads: King's Gambit?!", 3267, "Far Away")
+        for chapter, title in ((3268, "Crossroads: King's Gambit?!"), (3267, "Far Away")):
+            for prefix in (f"Chapter {chapter}: ", f"Chapter {chapter} ", "Chapter "):
+                visible = title.upper().replace(" ", "  ")
+                for label, accepted in ((visible, True), ("Wrong Title", False), (title + "!", False)):
+                    with self.subTest(chapter=chapter, prefix=prefix, label=label):
+                        html = (f'<section><h2>Latest Chapters</h2><a href="/novel/shadow-slave/chapter-{chapter}">'
+                                f'{prefix}{label}</a></section>')
+                        reports = parse_freewebnovel_candidates(BeautifulSoup(html, "html.parser"),
+                                                                self.source.url, *context)
+                        self.assertEqual([(r.chapter, r.title) for r in reports],
+                                         [(chapter, title.upper())] if accepted else [])
+
+    def test_conflicting_labels_for_one_chapter_reject_in_either_order(self) -> None:
+        link = '<a href="/novel/shadow-slave/chapter-3268">Chapter 3268: Crossroads</a>'
+        alias = '<a href="https://www.freewebnovel.com/novel/shadow-slave/chapter-3268/">{}</a>'
+        for other in ("Chapter 3268 Wrong Title", "Chapter Wrong Title", "Chapter 3267: Crossroads"):
+            for first, second in ((link, alias.format(other)), (alias.format(other), link)):
+                for html in (first + second, '<h2>Latest Chapters</h2>' + first + second,
+                             '<section><div><h2>Latest Chapters</h2>' + first + '</div>' + second + '</section>'):
+                    for trusted in ("Crossroads", None):
+                        with self.subTest(other=other, html=html, trusted=trusted):
+                            self.assertEqual(parse_freewebnovel_candidates(
+                                BeautifulSoup(html, "html.parser"), self.source.url, 3268, trusted), [])
+
+    def test_duplicate_without_a_title_and_overlong_contradictory_suffix(self) -> None:
+        title = "A" * TITLE_MAX_LENGTH
+        first = f'<a href="/novel/shadow-slave/chapter-3268">Chapter 3268: {title}</a>'
+        for duplicate, expected in (("Chapter 3268", [3268]), ("Chapter " + title.lower(), [3268]),
+                                    ("Chapter " + title + " Extra", []), ("Chapter 3267", [])):
+            html = (f'<section><h2>Latest Chapters</h2>{first}'
+                    f'<a href="/novel/shadow-slave/chapter-3268">{duplicate}</a></section>')
+            with self.subTest(duplicate=duplicate):
+                reports = parse_freewebnovel_candidates(BeautifulSoup(html, "html.parser"),
+                                                        self.source.url, 3268, title)
+                self.assertEqual([r.chapter for r in reports], expected)
+
+    def test_contradictory_latest_never_uses_matching_catalog_title(self) -> None:
+        template = ('<section><h2>Latest Chapters</h2><a href="/novel/shadow-slave/chapter-3268">'
+                    'Chapter {latest}</a></section><section><h2>Catalog</h2>'
+                    '<a href="/novel/shadow-slave/chapter-3268">Chapter 3268: {catalog}</a></section>')
+        for latest, catalog, expected in (("Wrong Title", "Crossroads", []), ("Crossroads", "Wrong Title", [3268])):
+            html = template.format(latest=latest, catalog=catalog)
+            reports = parse_freewebnovel_candidates(BeautifulSoup(html, "html.parser"), self.source.url,
+                                                    3268, "Crossroads")
+            self.assertEqual([r.chapter for r in reports], expected)
+
+    def test_numbered_catalog_links_use_only_applicable_title_context(self) -> None:
+        html = '<a href="/novel/shadow-slave/chapter-3268">Chapter 3268 Crossroads</a>'
+        soup = BeautifulSoup(html, "html.parser")
+        for context in ((3268, None, 3267, "Previous"), (3268, "  ", None, None),
+                        (3270, "Future", 3267, "Previous")):
+            reports = parse_freewebnovel_candidates(soup, self.source.url, *context)
+            self.assertEqual([(r.chapter, r.title) for r in reports], [(3268, "Crossroads")])
+        self.assertEqual(parse_freewebnovel_candidates(soup, self.source.url, 3268, "Wrong Title"), [])
+        self.assertEqual(parse_freewebnovel_candidates(soup, self.source.url, 3269, None, 3268, "Wrong Title"), [])
 
     def test_rejected_latest_label_never_promotes_catalog_entry(self) -> None:
         for label in ("Chapter 3267: Wrong", "Chapter 3268:", "Chapter 3268x Bad", "Chapter 3268: 1234 views",

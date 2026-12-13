@@ -671,14 +671,14 @@ def _novel_buddy_title_report(
 
 def _semantic_section_anchors(
     soup: BeautifulSoup, marker_pattern: str, *, require_unique: bool = True,
-    max_ancestors: int = 4, max_anchors: int | None = 12,
+    max_ancestors: int = 4, max_anchors: int | None = 12, section: Any = None,
 ) -> tuple[bool, list[Any]]:
     """Find ordered anchors in a small, heading-delimited semantic section."""
     markers = soup.find_all(string=re.compile(marker_pattern, re.IGNORECASE))
     if (require_unique and len(markers) != 1) or not markers:
         return bool(markers), []
     marker = markers[0]
-    node = marker.parent
+    node = section if section is not None else marker.parent
     for _ in range(max_ancestors):
         if node is None or getattr(node, "name", None) in {"body", "html", "[document]"}:
             break
@@ -698,7 +698,7 @@ def _semantic_section_anchors(
                 anchors.append(item)
                 if max_anchors is not None and len(anchors) >= max_anchors:
                     break
-        if anchors:
+        if anchors or section is not None:
             return True, anchors
         node = node.parent
     return True, []
@@ -739,25 +739,27 @@ def parse_shadowslave_space_candidates(soup: BeautifulSoup, base_url: str) -> li
     return candidates
 
 
-def freewebnovel_candidate_from_anchor(
-    anchor: Any, base_url: str, *, allow_title_only: bool = False,
-) -> ChapterReport | None:
-    """Parse a chapter only when its URL and visible label independently agree."""
+def _freewebnovel_chapter_link(anchor: Any, base_url: str) -> tuple[int, str] | None:
     link = _listing_chapter_link(anchor.get("href"), base_url, ("freewebnovel.com", "www.freewebnovel.com"),
                                 r"/novel/shadow-slave/chapter-([0-9]{1,5})/?")
     if not link:
         return None
     url, path = link
     chapter = int(path[1])
-    if chapter_validity_category(chapter) is not None:
-        return None
-    text = re.sub(r"\s+", " ", anchor.get_text(" ", strip=True)).strip()
-    numbered = re.fullmatch(r"Chapter\s+([0-9]{1,5})(?:\s*:\s*|\s+)(.+)", text, re.I)
+    return (chapter, url) if chapter_validity_category(chapter) is None else None
+
+
+def _freewebnovel_label(text: str, chapter: int) -> tuple[str | None, bool] | None:
+    """Ignore non-evidence. A conflicting number or overlong title vetoes this chapter."""
+    text = re.sub(r"\s+", " ", text).strip()
+    numbered = re.fullmatch(r"Chapter\s+([0-9]{1,5})(?:(?:\s*:\s*|\s+)(.*))?", text, re.I)
     if numbered:
         if int(numbered[1]) != chapter:
-            return None
-        title = clean_title(numbered[2])
-    elif allow_title_only and not re.match(r"Chapter\s+\d", text, re.I) and not parse_chapter_text(text):
+            return None, True
+        raw_title = numbered[2]
+        title = clean_title(raw_title)
+    elif not re.match(r"Chapter\s+\d", text, re.I) and not parse_chapter_text(text):
+        raw_title = re.sub(r"^Chapter\s+", "", text, count=1, flags=re.I)
         title = _title_only_label(text)
     else:
         return None
@@ -765,7 +767,24 @@ def freewebnovel_candidate_from_anchor(
             or re.fullmatch(r"(?:pages?\s+\d+(?:\s+of\s+\d+)?|\d+(?:\.\d+)?\s*(?:[km]\s*)?"
                             r"(?:views?|ratings?|votes?|comments?|words?))", title, re.I)):
         return None
-    return ChapterReport("", chapter, title, url)
+    # Compare the full label before display-length truncation can hide a suffix.
+    return (title if _normalized_title(raw_title) else None), numbered is not None
+
+
+def freewebnovel_candidate_from_anchor(
+    anchor: Any, base_url: str, *, allow_title_only: bool = False,
+) -> ChapterReport | None:
+    link = _freewebnovel_chapter_link(anchor, base_url)
+    if not link:
+        return None
+    chapter, url = link
+    label = _freewebnovel_label(anchor.get_text(" ", strip=True), chapter)
+    if not label:
+        return None
+    title, numbered = label
+    if title and (numbered or allow_title_only):
+        return ChapterReport("", chapter, title, url)
+    return None
 
 
 def parse_freewebnovel_candidates(
@@ -781,25 +800,42 @@ def parse_freewebnovel_candidates(
     if markers:
         marker = markers[0]
         section = marker.find_parent("section")
-        _, anchors = _semantic_section_anchors(soup, marker_pattern, max_anchors=None)
-        if section:
-            anchors = [anchor for anchor in anchors if any(parent is section for parent in anchor.parents)]
-        elif not anchors:
+        _, anchors = _semantic_section_anchors(soup, marker_pattern, max_anchors=None, section=section)
+        if section is None and not anchors:
             # Some templates put the heading and list directly under body.
             listing = marker.parent.find_next_sibling()
             if listing and listing.name in {"div", "ul", "ol", "a"} and not listing.find(re.compile(r"^h[1-6]$")):
-                anchors = [listing] if listing.name == "a" else listing.find_all("a", href=True)
-        if _has_title_context(expected_chapter, expected_title) or _has_title_context(previous_chapter, previous_title):
-            anchors = anchors[:1]
+                if listing.name == "a":
+                    while listing and listing.name == "a":
+                        anchors.append(listing)
+                        listing = listing.find_next_sibling()
+                else:
+                    anchors = listing.find_all("a", href=True)
     else:
         anchors = soup.find_all("a", href=True)
 
+    # Compare every explicit label for a chapter, including duplicate links
+    # with a different URL spelling. Keep eligibility tied to the first latest row.
+    titles: dict[int, set[str | None]] = {}
+    for number, title in ((expected_chapter, expected_title), (previous_chapter, previous_title)):
+        if _has_title_context(number, title):
+            titles.setdefault(number, set()).add(_normalized_title(title))
+
+    first_only = bool(markers and titles)
     found: dict[tuple[int, str], ChapterReport] = {}
-    for anchor in anchors:
-        candidate = freewebnovel_candidate_from_anchor(anchor, base_url, allow_title_only=bool(markers))
-        if candidate:
-            found.setdefault((candidate.chapter, candidate.url), candidate)
-    return list(found.values())
+    for index, anchor in enumerate(anchors):
+        link = _freewebnovel_chapter_link(anchor, base_url)
+        if not link:
+            continue
+        chapter, url = link
+        label = _freewebnovel_label(anchor.get_text(" ", strip=True), chapter)
+        if not label:
+            continue
+        title, numbered = label
+        titles.setdefault(chapter, set()).add(_normalized_title(title))
+        if title and (numbered or markers) and (not first_only or index == 0):
+            found.setdefault((chapter, url), ChapterReport("", chapter, title, url))
+    return [report for report in found.values() if len(titles[report.chapter]) == 1]
 
 
 def _canonical_slug_chapter_url(
