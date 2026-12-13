@@ -119,7 +119,10 @@ chain. Across restarts the first unlabelled candidate still requires a freshly
 validated predecessor. Its checkpoint retains the chapter and value of the
 original series label or independently matched title. The monitor accepts a
 stored title from the authority or matching channel provenance for the exact
-baseline chapter. A prior emergency page's own title cannot corroborate it.
+baseline chapter. A verified current channel report for that chapter can also
+check the predecessor heading when resuming a checkpoint. A current title that
+contradicts known baseline evidence prevents the chain from supplying a
+checkpoint. A prior emergency page's own title cannot corroborate it.
 
 Version 1 hashes two compact JSON arrays using SHA-256, UTF-8, ASCII escapes
 and no whitespace between fields. The inner array contains the parsed title (or null), the explicit

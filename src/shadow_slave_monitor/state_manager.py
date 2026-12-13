@@ -340,11 +340,12 @@ def _validate_notification_provenance(state: dict[str, Any]) -> None:
             raise StateError("emergency evidence exceeds known chapter history")
         if "legacy_delivered_chapter" in historical:
             if (type(cover) is not int or not MIN_CHAPTER <= cover < number or cover > seen
-                    or record["source"] != "Telegram" or cover == seen and state["latest_url"] != source_url):
+                    or "checkpoint" in record or record["source"] != "Telegram"
+                    or cover == seen and state["latest_url"] != source_url):
                 raise StateError("invalid historical shared emergency evidence")
             if number == known and number > seen and pending.get("emergency_provenance") != record:
                 raise StateError("legacy covering evidence disagrees with its pending endpoint")
-        elif number > seen and record["source"] == "Telegram" and pending:
+        elif number > seen and record["source"] == "Telegram" and "checkpoint" not in record and pending:
             # Split the legacy single record only when its notification matches.
             if number == known:
                 if ("emergency_provenance" in pending or pending["sources"] != ["Telegram"]
@@ -380,7 +381,7 @@ def _validate_notification_provenance(state: dict[str, Any]) -> None:
 def _emergency_record_url(record: Any) -> str:
     fields = {"source", "chapter", "evidence_url"}
     if isinstance(record, dict) and "checkpoint" in record:
-        if record.get("source") != "Rentry" or not valid_checkpoint(record["checkpoint"], record.get("chapter")):
+        if not valid_checkpoint(record["checkpoint"], record.get("chapter")):
             raise StateError("invalid continuity checkpoint")
         fields.add("checkpoint")
     if (not isinstance(record, dict) or set(record) != fields
