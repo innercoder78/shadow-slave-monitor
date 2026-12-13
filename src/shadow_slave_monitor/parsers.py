@@ -1,6 +1,7 @@
 """Chapter source parsers."""
 from __future__ import annotations
 
+import hashlib
 import logging
 import json
 from dataclasses import dataclass
@@ -16,8 +17,8 @@ import requests
 
 from shadow_slave_monitor.config import MAX_CHAPTER, MIN_CHAPTER, TITLE_MAX_LENGTH, WEBNOVEL_CATALOG_URL, PUBLIC_SITES, SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT, SourceConfig
 from shadow_slave_monitor.http_client import HttpFetchError, fetch_html, fetch_json, safe_exception_category
-from shadow_slave_monitor.models import ChapterReport
-from shadow_slave_monitor.emergency import RENTRY_EMERGENCY_LIMIT, telegram_emergency_evidence_url
+from shadow_slave_monitor.models import ChapterReport, VerifiedEmergencyReport
+from shadow_slave_monitor.emergency import RENTRY_EMERGENCY_LIMIT, valid_checkpoint, telegram_emergency_evidence_url
 from shadow_slave_monitor.diagnostics import HtmlDocument, ResponseMetadata, bounded_counters, challenge_suspected, diagnostic_summary, parser_code
 
 class ParseError(RuntimeError):
@@ -1946,6 +1947,15 @@ class _RentryPage:
     title: str | None
     explicit_identity: bool
     navigation: frozenset[str]
+    content_digest: str | None
+
+    def checkpoint(self, anchor: tuple[int, str, str]) -> dict:
+        number, kind, value = anchor
+        url = rentry_chapter_url(self.chapter)
+        payload = [1, self.chapter, url, number, kind, value, self.content_digest]
+        digest = hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
+        return {"version": 1, "chapter": self.chapter, "url": url, "anchor_chapter": number,
+                "anchor_type": kind, "anchor_value": value, "digest": digest}
 
     def report(self, strategy: str) -> ChapterReport:
         return ChapterReport("Rentry", self.chapter, self.title, rentry_chapter_url(self.chapter), strategy)
@@ -2047,7 +2057,11 @@ def _published_rentry_page(
                     or destination > expected_chapter and re.search(r"\bprev(?:ious)?\b", label)):
                 raise ParseError("chapter_page_confirmation_failed")
         navigation.add(href)
-    # Destinations can support continuity, but labels never prove publication.
+    content_digest = None
+    if emergency:
+        visible = " ".join(article.get_text(" ", strip=True).split())
+        content = json.dumps([title, identity, visible, sorted(navigation)], separators=(",", ":"))
+        content_digest = hashlib.sha256(content.encode()).hexdigest()
     # Remove navigation before counting meaningful, visible prose.
     for link in list(article.find_all("a")):
         link.decompose()
@@ -2096,7 +2110,7 @@ def _published_rentry_page(
             raise ParseError("series_identity_mismatch")
         if not title and (not template_shape or navigation != adjacent_urls):
             raise ParseError("series_identity_mismatch")
-    return _RentryPage(expected_chapter, title, identity, frozenset(navigation))
+    return _RentryPage(expected_chapter, title, identity, frozenset(navigation), content_digest)
 
 
 def parse_rentry_chapter_page(
@@ -2167,15 +2181,18 @@ def check_rentry(
 
 @_with_response_diagnostics
 def check_rentry_emergency(
-    site: SourceConfig, baseline: int, baseline_title: str | None,
+    site: SourceConfig, baseline: int, baseline_title: str | None, checkpoint: dict | None = None,
 ) -> list[ChapterReport]:
     """Return a verified prefix of at most four adjacent chapters from one anchor."""
     if site.name != "Rentry" or not site.enabled or chapter_validity_category(baseline) is not None:
         raise ParseError("chapter_data_invalid")
     if baseline == MAX_CHAPTER:
         raise ParseError("chapter_data_invalid")
+    if checkpoint is not None and not valid_checkpoint(checkpoint, baseline):
+        raise ParseError("series_identity_mismatch")
     verified = []
     previous = None
+    anchor = None
     for number in range(baseline + 1, min(baseline + RENTRY_EMERGENCY_LIMIT, MAX_CHAPTER) + 1):
         url = rentry_chapter_url(number)
         try:
@@ -2185,7 +2202,9 @@ def check_rentry_emergency(
             page = _published_rentry_page(html, url, number, None, emergency=True)
             if page is None:
                 break
-            if not page.explicit_identity:
+            if page.explicit_identity:
+                anchor = (number, "label", "Shadow Slave")
+            else:
                 prior_url = rentry_chapter_url(number - 1)
                 if prior_url not in page.navigation:
                     raise ParseError("series_identity_mismatch")
@@ -2194,8 +2213,17 @@ def check_rentry_emergency(
                     # An exact 404 here is an unverifiable anchor, not a clean candidate miss.
                     prior_html = _fetch_source_html(site, prior_url, allow_redirects=False)
                     previous = _published_rentry_page(prior_html, prior_url, baseline, baseline_title, emergency=True)
-                    if previous is None or not (previous.explicit_identity or
-                            previous.title and _normalized_title(previous.title) == _normalized_title(baseline_title)):
+                    if previous is None:
+                        raise ParseError("series_identity_mismatch")
+                    if checkpoint is not None:
+                        anchor = (checkpoint["anchor_chapter"], checkpoint["anchor_type"], checkpoint["anchor_value"])
+                        if previous.checkpoint(anchor) != checkpoint:
+                            raise ParseError("series_identity_mismatch")
+                    elif previous.explicit_identity:
+                        anchor = (baseline, "label", "Shadow Slave")
+                    elif previous.title and _normalized_title(previous.title) == _normalized_title(baseline_title):
+                        anchor = (baseline, "matched_title", previous.title)
+                    else:
                         raise ParseError("series_identity_mismatch")
                 if url not in previous.navigation:
                     raise ParseError("series_identity_mismatch")
@@ -2204,7 +2232,8 @@ def check_rentry_emergency(
                 raise
             logging.warning("Emergency scan stopped at chapter %d. %s", number, diagnostic_summary(site, exc))
             break
-        verified.append(page.report("Rentry:emergency_verified"))
+        verified.append(VerifiedEmergencyReport(site.name, number, page.title, url, "Rentry:emergency_verified",
+                                                checkpoint=page.checkpoint(anchor)))
         previous = page
     return verified
 

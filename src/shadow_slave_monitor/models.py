@@ -16,6 +16,11 @@ class ChapterReport:
     url: str
     strategy: str = "unknown"
 
+@dataclass(frozen=True, slots=True)
+class VerifiedEmergencyReport(ChapterReport):
+    checkpoint: dict = field(kw_only=True)
+
+
 @dataclass(slots=True)
 class RunResult:
     status: Health = Health.HEALTHY

@@ -115,10 +115,27 @@ provide that context.
 
 Later pages in the same scan can reuse the preceding verified page and its
 validated links. A title-less published page can participate in that anchored
-chain. At the start of a later scan a title-less baseline without explicit
-series identity cannot by itself establish a new chain. The checker waits for
-independent evidence. The monitor never jumps over a gap. The historical page
-observations above informed these rules. Automated fixtures use invented prose.
+chain. Across restarts the first unlabelled candidate still requires a freshly
+validated predecessor. Its checkpoint retains the chapter and value of the
+original series label or independently matched title. The monitor accepts a
+stored title from the authority or matching channel provenance for the exact
+baseline chapter. A verified current channel report for that chapter can also
+check the predecessor heading when resuming a checkpoint. A current title that
+contradicts known baseline evidence prevents the chain from supplying a
+checkpoint. A prior emergency page's own title cannot corroborate it.
+
+Version 1 hashes two compact JSON arrays using SHA-256, UTF-8, ASCII escapes
+and no whitespace between fields. The inner array contains the parsed title (or null), the explicit
+identity flag, the visible article text (text nodes separated by spaces, whitespace collapsed, hidden and excluded
+elements removed) and the sorted distinct validated navigation URLs. This
+includes the visible heading, labels and body. The outer array contains the
+version, chapter, canonical URL, anchor chapter, anchor type, anchor value and
+hexadecimal inner digest, in that order. Only the outer digest and its binding
+fields are persisted. Formatting that preserves those inputs is tolerated.
+Changed text, destinations or anchor fields break the match. A matching digest
+can resume a previously verified chain only after fresh publication,
+contradiction and reciprocal-link checks. An explicitly labelled new page may
+start a fresh chain. There is no historical backscan.
 
 ## Ordinary monitoring integration
 

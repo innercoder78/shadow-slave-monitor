@@ -12,7 +12,7 @@ from typing import Any
 
 from shadow_slave_monitor.config import MONITOR_RESULT_PATH, PUBLIC_SITE_CONSECUTIVE_FAILURE_LIMIT, PUBLIC_SITE_ORDER, PUBLIC_SITE_WORKERS, PUBLIC_SITES, PUBLIC_SOURCE_RECOVERY_PROBE_INTERVAL, PUBLIC_SOURCE_RECOVERY_PROBE_WINDOW, STATE_PATH, SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT, WEBNOVEL_CHECK_INTERVAL, WEBNOVEL_CHECK_WINDOW, WEBNOVEL_EMERGENCY_FAILURE_LIMIT, WEBNOVEL_SOURCE
 from shadow_slave_monitor.diagnostics import diagnostic_summary
-from shadow_slave_monitor.models import ChapterReport, Health, RunResult
+from shadow_slave_monitor.models import VerifiedEmergencyReport, ChapterReport, Health, RunResult
 from shadow_slave_monitor.emergency import EMERGENCY_SITES, RENTRY_EMERGENCY_LIMIT, emergency_evidence_url
 from shadow_slave_monitor.notifications import NotificationConfigError, NotificationDeliveryError, merge_pending, pending_due, report_from_pending, send_new_chapter, update_pending_after_failure
 from shadow_slave_monitor.parsers import ParseError, check_public_site, check_webnovel, check_rentry_emergency, check_telegram_emergency_reports, require_valid_webnovel_report
@@ -300,12 +300,20 @@ def report_persisted_webnovel_outage(state: dict[str, Any], result: RunResult) -
 def run_emergency_checks(state: dict[str, Any], result: RunResult) -> None:
     pending = state.get("pending_notification")
     baseline = max(state["latest_seen"], pending["latest_pending_chapter"] if pending else 0)
-    baseline_title = pending["title"] if pending else state["latest_title"]
+    endpoint_title = pending["title"] if pending else state["latest_title"]
+    baseline_title = None
+    record = (pending or state).get("emergency_provenance") or {}
+    checkpoint = None
+    if record.get("chapter") == baseline:
+        checkpoint = record.get("checkpoint")
+        if record["source"] == "Telegram":
+            baseline_title = endpoint_title
     if state["latest_webnovel"] == baseline and state["latest_webnovel_title"]:
         baseline_title = state["latest_webnovel_title"]
 
     candidates = []
     usable = False
+    # Configured priority checks Telegram first, so its baseline evidence is available below.
     for name, site in EMERGENCY_SITES.items():
         try:
             if name == "Telegram":
@@ -313,7 +321,15 @@ def run_emergency_checks(state: dict[str, Any], result: RunResult) -> None:
                 if not reports:
                     raise ParseError("chapter_data_missing")
             else:
-                reports = check_rentry_emergency(site, baseline, baseline_title)
+                current_title = next((r.title for r in candidates if r.chapter == baseline and r.title), None)
+                # Check a resumed page against the current channel title as well as its fingerprint.
+                expected_title = baseline_title or (current_title if checkpoint else None)
+                reports = check_rentry_emergency(site, baseline, expected_title, checkpoint)
+                if current_title:
+                    known_titles = (baseline_title, endpoint_title if record.get("chapter") == baseline else None)
+                    if any(known and " ".join(known.split()).casefold() != " ".join(current_title.split()).casefold()
+                           for known in known_titles):
+                        raise ParseError("chapter_heading_conflict")
             if not isinstance(reports, list):
                 raise ParseError("chapter_data_invalid")
             for index, evidence in enumerate(reports, 1):
@@ -347,6 +363,10 @@ def run_emergency_checks(state: dict[str, Any], result: RunResult) -> None:
     if evidence.chapter <= baseline:
         return
     provenance = {"source": evidence.source, "chapter": evidence.chapter, "evidence_url": evidence.url}
+    for peer in candidates:
+        if isinstance(peer, VerifiedEmergencyReport) and peer.chapter == evidence.chapter:
+            provenance["checkpoint"] = peer.checkpoint
+            break
     report = ChapterReport(evidence.source, evidence.chapter, evidence.title,
                            EMERGENCY_SITES[evidence.source].url, "emergency")
     if pending is None:

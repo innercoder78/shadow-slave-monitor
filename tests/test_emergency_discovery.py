@@ -124,6 +124,197 @@ class TwoSourceDeliveryTests(unittest.TestCase):
         self.assertEqual(self.state, validate_state(json.loads(json.dumps(self.state))))
         return result.status
 
+    def test_titleless_tie_resumes_after_reload(self):
+        self.pages = {3225: page(3225, "Baseline"), 3226: page(3226, None)}
+        self.telegram = message(3226, "First")
+        self.cycle()
+        self.assertEqual(self.send.call_count, 1)
+        self.assertEqual(self.state["latest_url"], SOURCE.url)
+        self.state = validate_state(json.loads(json.dumps(self.state)))
+        evidence = copy.deepcopy(self.state["emergency_provenance"])
+        self.pages[3227] = page(3227, None)
+        self.cycle()
+        self.assertEqual(self.state["latest_seen"], 3227)
+        self.assertEqual(evidence["source"], "Telegram")
+        self.assertEqual(evidence["checkpoint"]["chapter"], 3226)
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_pending_tie_keeps_checkpoint_through_retry_or_advancement(self):
+        for retry_first in (True, False):
+            with self.subTest(retry_first=retry_first):
+                self.state = active()
+                self.send.reset_mock()
+                self.send.side_effect = NotificationDeliveryError("http_error", 503)
+                self.pages = {3225: page(3225, "Baseline"), 3226: page(3226, None)}
+                self.telegram = message(3226, "First")
+                self.cycle()
+                self.assertEqual(self.state["latest_seen"], 3225)
+                self.assertIsNone(self.state["emergency_provenance"])
+                self.state = validate_state(json.loads(json.dumps(self.state)))
+                first = copy.deepcopy(self.state["pending_notification"])
+                evidence = first["emergency_provenance"]
+                self.assertEqual(evidence["source"], "Telegram")
+                self.assertEqual(evidence["checkpoint"]["chapter"], 3226)
+                self.send.side_effect = None
+                if retry_first:
+                    with patch.object(monitor, "pending_due", return_value=True):
+                        monitor.try_deliver_pending(self.state, RunResult())
+                    self.assertEqual(self.state["emergency_provenance"], evidence)
+                    self.state = validate_state(json.loads(json.dumps(self.state)))
+                self.pages[3227] = page(3227, None)
+                self.cycle()
+                if not retry_first:
+                    pending = self.state["pending_notification"]
+                    for key in ("first_pending_chapter", "next_retry_at", "attempt_count", "first_failure_at"):
+                        self.assertEqual(pending[key], first[key])
+                    self.assertEqual(pending["emergency_provenance"]["checkpoint"]["chapter"], 3227)
+                    self.assertEqual(self.send.call_count, 1)
+                    with patch.object(monitor, "pending_due", return_value=True):
+                        monitor.try_deliver_pending(self.state, RunResult())
+                self.assertEqual(self.state["latest_seen"], 3227)
+                self.assertEqual(self.state["latest_webnovel"], 3225)
+
+    def test_current_channel_baseline_conflict_blocks_chain(self):
+        self.pages = {3225: page(3225, "Baseline"), 3226: page(3226, "First")}
+        self.cycle()
+        delivered = copy.deepcopy(self.state["emergency_provenance"])
+        self.telegram = message(3226, "Contradiction")
+        self.pages[3227] = page(3227, None)
+        self.cycle()
+        self.assertEqual(self.state["latest_seen"], 3226)
+        self.assertEqual(self.state["emergency_provenance"], delivered)
+        self.assertEqual(self.send.call_count, 1)
+        self.telegram += message(3227, "Second")
+        self.cycle()
+        self.assertEqual(self.state["emergency_provenance"]["source"], "Telegram")
+        self.assertNotIn("checkpoint", self.state["emergency_provenance"])
+
+    def test_channel_tie_checkpoint_validation_and_stale_artifacts(self):
+        for pending in (False, True):
+            self.state = active()
+            self.send.side_effect = NotificationDeliveryError("http_error", 503) if pending else None
+            self.pages = {3225: page(3225, "Baseline"), 3226: page(3226, None)}
+            self.telegram = message(3226, "First")
+            self.cycle()
+            for key, value in (("chapter", 3227), ("url", SOURCE.url), ("version", 2)):
+                bad = copy.deepcopy(self.state)
+                (bad["pending_notification"] or bad)["emergency_provenance"]["checkpoint"][key] = value
+                with self.assertRaises(StateError):
+                    validate_state(bad)
+            stale = copy.deepcopy(self.state)
+            del (stale["pending_notification"] or stale)["emergency_provenance"]["checkpoint"]
+            self.assertEqual(validate_state(validate_state(stale)), stale)
+            self.assertFalse(state_writer.monitor_artifact_superseded(self.state, stale))
+
+    def test_overtaking_cannot_move_tied_checkpoint_across_gap(self):
+        self.pages = {3225: page(3225, "Baseline"), 3226: page(3226, None)}
+        self.telegram = message(3226, "First")
+        self.cycle()
+        self.telegram = message(3228, "Third")
+        self.pages[3227] = page(3227, None)
+        self.cycle()
+        self.assertEqual(self.state["latest_seen"], 3228)
+        self.assertNotIn("checkpoint", self.state["emergency_provenance"])
+        self.pages.update({3228: page(3228, None), 3229: page(3229, None)})
+        self.state = validate_state(json.loads(json.dumps(self.state)))
+        self.cycle()
+        self.assertEqual(self.state["latest_seen"], 3228)
+
+    def test_consecutive_titleless_deliveries_across_restarts(self):
+        self.pages = {3225: page(3225, "Baseline")}
+        for number in range(3226, 3233):
+            self.pages[number] = page(number, None)
+            self.cycle()
+            self.assertEqual(self.state["latest_seen"], number)
+            self.assertIsNone(self.state["latest_title"])
+            self.state = validate_state(json.loads(json.dumps(self.state)))
+        self.assertEqual(self.send.call_count, 7)
+        self.assertEqual(self.state["latest_webnovel"], 3225)
+
+    def test_changed_predecessor_or_checkpoint_cannot_extend_chain(self):
+        self.pages = {3225: page(3225, "Baseline"), 3226: page(3226, None)}
+        self.cycle()
+        saved = copy.deepcopy(self.state)
+        self.pages[3227] = page(3227, None)
+        for change in ("content", "title", "label", "digest", "anchor_value", "missing"):
+            with self.subTest(change=change):
+                self.state = validate_state(json.loads(json.dumps(saved)))
+                self.pages[3226] = page(3226, None)
+                evidence = self.state["emergency_provenance"]
+                if change == "content":
+                    self.pages[3226] = self.pages[3226].replace("fresh bread", "warm bread")
+                elif change == "title":
+                    self.pages[3226] = page(3226, "Replacement")
+                elif change == "label":
+                    self.pages[3226] = page(3226, None, "Other")
+                elif change == "missing":
+                    del evidence["checkpoint"]
+                else:
+                    evidence["checkpoint"][change] = "0" * 64
+                before = copy.deepcopy(evidence)
+                self.cycle()
+                self.assertEqual(self.state["emergency_provenance"], before)
+                self.assertEqual(self.state["latest_seen"], 3226)
+        self.assertEqual(self.send.call_count, 1)
+
+    def test_checkpoint_schema_and_stale_artifacts(self):
+        for pending in (False, True):
+            self.state = active()
+            self.send.side_effect = NotificationDeliveryError("http_error", 503) if pending else None
+            self.pages = {3226: page(3226, None, "Shadow Slave")}
+            self.cycle()
+            def record(state):
+                return (state["pending_notification"] or state)["emergency_provenance"]
+            for key, value in (("version", True), ("chapter", 3227), ("anchor_chapter", 3227),
+                               ("anchor_type", "unknown"), ("anchor_value", ""), ("url", CONFIG.url),
+                               ("digest", "bad")):
+                bad = copy.deepcopy(self.state)
+                record(bad)["checkpoint"][key] = value
+                with self.assertRaises(StateError):
+                    validate_state(bad)
+            stale = copy.deepcopy(self.state)
+            record(stale)["checkpoint"]["digest"] = "0" * 64
+            self.assertFalse(state_writer.monitor_artifact_superseded(self.state, stale))
+            old = copy.deepcopy(self.state)
+            del record(old)["checkpoint"]
+            self.assertEqual(validate_state(validate_state(old)), old)
+
+    def test_checkpoint_pending_advancement_then_retry(self):
+        self.send.side_effect = NotificationDeliveryError("http_error", 503)
+        self.pages = {3225: page(3225, "Baseline"), 3226: page(3226, None)}
+        self.cycle()
+        first = copy.deepcopy(self.state["pending_notification"])
+        self.state = validate_state(json.loads(json.dumps(self.state)))
+        self.pages[3227] = page(3227, None)
+        self.cycle()
+        pending = self.state["pending_notification"]
+        for key in ("first_pending_chapter", "first_failure_at", "next_retry_at", "attempt_count"):
+            self.assertEqual(pending[key], first[key])
+        self.assertEqual(self.state["latest_seen"], 3225)
+        self.assertIsNone(self.state["emergency_provenance"])
+        evidence = pending["emergency_provenance"]
+        self.assertEqual(evidence["checkpoint"]["chapter"], 3227)
+        self.send.side_effect = None
+        with patch.object(monitor, "pending_due", return_value=True):
+            monitor.try_deliver_pending(self.state, RunResult())
+        self.assertEqual(self.state["emergency_provenance"], evidence)
+        self.assertEqual(self.state["latest_seen"], 3227)
+
+    def test_resumed_scan_bound_and_telegram_conflict(self):
+        self.pages = {3225: page(3225, "Baseline"), 3226: page(3226, None)}
+        self.cycle()
+        self.pages.update({n: page(n, "Candidate") for n in range(3227, 3232)})
+        with patch.object(parsers, "fetch_html", wraps=parsers.fetch_html) as fetch:
+            self.telegram = message(3228, "Conflicting")
+            self.cycle()
+        self.assertEqual([c.args[1] for c in fetch.call_args_list if c.args[0] == CONFIG],
+                         [parsers.rentry_chapter_url(n) for n in (3227, 3226, 3228, 3229, 3230)])
+        evidence = self.state["emergency_provenance"]
+        self.assertEqual(evidence["source"], "Telegram")
+        self.assertNotIn("checkpoint", evidence)
+        self.cycle()
+        self.assertEqual(self.state["latest_seen"], 3228)
+
     def test_no_advance_and_independent_selection(self):
         self.assertEqual(self.cycle(), Health.DEGRADED)
         self.send.assert_not_called()
