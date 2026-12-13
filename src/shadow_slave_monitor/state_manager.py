@@ -9,11 +9,13 @@ import os
 import re
 import subprocess
 import tempfile
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from shadow_slave_monitor.config import MAX_CHAPTER, MIN_CHAPTER, MAX_WEBNOVEL_CYCLE, WEBNOVEL_EMERGENCY_FAILURE_LIMIT, PUBLIC_SITE_CONSECUTIVE_FAILURE_LIMIT, PUBLIC_SOURCE_PARSER_REVISION, PUBLIC_SITES, STATE_PATH, WATCHDOG_STATE_PATH
+from shadow_slave_monitor.models import ReadingLink, first_new_chapter
 from shadow_slave_monitor.timeutil import iso_now, parse_iso_datetime
 from shadow_slave_monitor.emergency import EMERGENCY_SITES, emergency_evidence_url, valid_checkpoint
 
@@ -253,10 +255,6 @@ def validate_pending(pending: Any, latest_seen: int | None) -> dict[str, Any] | 
         first_value = (previous_seen + 1) if previous_seen is not None else legacy_latest_value
     first = valid_chapter(first_value, allow_none=False)
     latest = valid_chapter(legacy_latest_value, allow_none=False)
-    if previous_seen is not None and first <= previous_seen:
-        raise StateError("pending first chapter must be newer than previous_seen")
-    if latest < first:
-        raise StateError("pending latest chapter is lower than first chapter")
     if latest_seen is not None and latest <= latest_seen:
         raise StateError("pending latest chapter must be newer than latest_seen")
     attempts = parse_int(pending.get("attempt_count", pending.get("attempts", 0)))
@@ -291,6 +289,12 @@ def validate_pending(pending: Any, latest_seen: int | None) -> dict[str, Any] | 
     }
     if not migrated["sources"]:
         raise StateError("pending sources must contain at least one source")
+    # A historical range can disagree with the delivery baseline. Preserve the
+    # endpoint for retry and omit optional evidence when its start is ambiguous.
+    if previous_seen == latest_seen and first == first_new_chapter(previous_seen, latest):
+        link = ReadingLink.from_record(pending.get("first_chapter_link"), first, migrated["sources"])
+        if link:
+            migrated["first_chapter_link"] = asdict(link)
     if "emergency_provenance" in pending:
         migrated["emergency_provenance"] = copy.deepcopy(pending["emergency_provenance"])
         if pending.get("sources") != migrated["sources"]:

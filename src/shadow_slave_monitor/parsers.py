@@ -1927,6 +1927,10 @@ def rentry_chapter_url(chapter: int) -> str:
     return f"https://rentry.co/{chapter}ss"
 
 
+class ReadingDestinationConflict(ParseError):
+    """Positive page evidence that invalidates a previously verified reading link."""
+
+
 class _RentryContinuityRequired(ParseError):
     """A substantial title-less page needs an independently verified predecessor."""
 
@@ -1959,13 +1963,15 @@ def _published_rentry_page(
 ) -> _RentryPage | None:
     """Validate canonical structure, contradictions and publication before identity binding."""
     if url != rentry_chapter_url(expected_chapter):
-        raise ParseError("chapter_page_confirmation_failed")
+        raise ReadingDestinationConflict("chapter_page_confirmation_failed")
     if emergency and isinstance(html, HtmlDocument) and html.metadata.status != 200:
         raise ParseError("chapter_page_confirmation_failed")
     soup = BeautifulSoup(html, "html.parser")
     if challenge_suspected(soup):
         raise ParseError("chapter_page_confirmation_failed")
     canonicals = soup.select('link[rel="canonical"]')
+    if any(node.get("href") and node["href"].strip() and node["href"] != url for node in canonicals):
+        raise ReadingDestinationConflict("chapter_page_confirmation_failed")
     if len(canonicals) != 1 or canonicals[0].get("href") != url:
         raise ParseError("chapter_page_confirmation_failed")
     # Exclude content that cannot supply visible chapter evidence.
@@ -1989,6 +1995,8 @@ def _published_rentry_page(
         if re.fullmatch(r"(?:Novel\s*:\s*)?Shadow Slave", text, re.I):
             identity = True
         elif re.match(r"Novel\s*:", text, re.I):
+            if text.partition(":")[2].strip():
+                raise ReadingDestinationConflict("series_identity_mismatch")
             raise ParseError("series_identity_mismatch")
     headings = []
     for heading in article.find_all(["h1", "h2", "h3", "h4", "h5", "h6"]):
@@ -1996,8 +2004,10 @@ def _published_rentry_page(
         if re.fullmatch(r"(?:Novel\s*:\s*)?Shadow Slave", text, re.I):
             continue
         match = re.fullmatch(r"(?:Chapter\s+)?([1-9][0-9]{0,4})(?:\s+(.+))?", text, re.I)
-        if not match or int(match.group(1)) != expected_chapter:
+        if not match:
             raise ParseError("chapter_heading_conflict")
+        if int(match.group(1)) != expected_chapter:
+            raise ReadingDestinationConflict("chapter_heading_conflict")
         raw_title = match.group(2)
         if raw_title and _normalized_title(raw_title) is None:
             raise ParseError("chapter_heading_conflict")
@@ -2005,7 +2015,7 @@ def _published_rentry_page(
         if title and (re.search(r"\b[0-9]{1,5}\b", title) or is_non_chapter_title(title)):
             raise ParseError("chapter_heading_conflict")
         if title and expected_title and _normalized_title(title) != _normalized_title(expected_title):
-            raise ParseError("chapter_heading_conflict")
+            raise ReadingDestinationConflict("chapter_heading_conflict")
         headings.append((heading, title))
     if len(headings) != 1:
         raise ParseError("chapter_candidates_ambiguous")
@@ -2031,6 +2041,8 @@ def _published_rentry_page(
     elif document_titles:
         document_title = document_titles[0].get_text(" ", strip=True)
         if document_title.casefold() != "rentry" and _normalized_title(document_title) != _normalized_title(heading_text):
+            if document_title:
+                raise ReadingDestinationConflict("chapter_heading_conflict")
             raise ParseError("chapter_heading_conflict")
 
     adjacent_urls = {f"https://rentry.co/{expected_chapter - 1}ss",
@@ -2041,6 +2053,8 @@ def _published_rentry_page(
         if link in heading.descendants and href == "#" + heading.get("id", ""):
             continue
         if href not in adjacent_urls:
+            if href:
+                raise ReadingDestinationConflict("chapter_page_confirmation_failed")
             raise ParseError("chapter_page_confirmation_failed")
         if emergency:
             destination = expected_chapter - 1 if href.endswith(f"/{expected_chapter - 1}ss") else expected_chapter + 1

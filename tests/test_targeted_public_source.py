@@ -668,11 +668,141 @@ class TargetMonitorTests(unittest.TestCase):
         self.assertIsNone(state["pending_notification"])
         self.assertEqual(state["latest_seen"], 3224)
 
-    def test_failed_notification_reconstructs_chapter_links_without_new_state_fields(self):
+    def test_multi_chapter_enrichment_is_optional_and_bounded_to_exact_first(self):
+        state = watching_state()
+        state.update(latest_seen=3268, target_chapter=3271, latest_webnovel=3271, target_title="Latest")
+        target = ChapterReport(CONFIG.name, 3271, "Latest", parsers.rentry_chapter_url(3271))
+        peer = ChapterReport(OTHER.name, 3269, "First", OTHER.url)
+        direct = parsers.rentry_chapter_url(3269)
+        for html, destination in [
+            (page(3269, "First", "Shadow Slave"), direct), (placeholder(3269), CONFIG.url),
+            (page(3269, "Contradiction", "Shadow Slave"), CONFIG.url),
+            (page(3269, "First"), CONFIG.url), (page(3270, "First", "Shadow Slave"), CONFIG.url),
+            (requests.Timeout(), CONFIG.url),
+        ]:
+            with self.subTest(destination=destination), patch.object(
+                monitor, "check_public_sites", return_value=[peer, target]
+            ), patch.object(parsers, "fetch_html", side_effect=[html]) as fetch, patch.object(
+                monitor, "send_new_chapter"
+            ) as send:
+                working = copy.deepcopy(state)
+                result = RunResult()
+                monitor.run_watch_free_sites(working, result)
+                fetch.assert_called_once_with(CONFIG, direct, allow_redirects=False)
+                send.assert_called_once()
+                body = notification_body(*send.call_args.args[1:])
+                self.assertIn("3 new chapters", body)
+                self.assertIn("Latest Chapter: 3271 — Latest", body)
+                self.assertTrue(body.endswith(f"Rentry [{destination}]"))
+                self.assertEqual((result.status, working["latest_seen"]), (Health.HEALTHY, 3271))
+
+    def test_first_page_http_retries_stay_on_one_url_then_deliver(self):
+        state = watching_state()
+        state.update(target_chapter=3226, latest_webnovel=3226)
+        target = ChapterReport(CONFIG.name, 3226, "Latest", parsers.rentry_chapter_url(3226))
+        url = parsers.rentry_chapter_url(3224)
+        with patch.object(monitor, "check_public_sites", return_value=[target]), patch(
+            "requests.Session.get", return_value=response(503, url=url)
+        ) as get, patch("time.sleep"), patch.object(monitor, "send_new_chapter") as send:
+            monitor.run_watch_free_sites(state, RunResult())
+        self.assertEqual([c.args for c in get.call_args_list], [(url,)] * 3)
+        self.assertTrue(all(not c.kwargs["allow_redirects"] for c in get.call_args_list))
+        send.assert_called_once()
+        self.assertTrue(notification_body(*send.call_args.args[1:]).endswith(f"Rentry [{CONFIG.url}]"))
+
+    def test_legacy_pending_with_missing_baseline_uses_general_url(self):
+        state = watching_state()
+        report = ChapterReport(CONFIG.name, 3226, "Latest", parsers.rentry_chapter_url(3226))
+        state["latest_webnovel"] = 3226
+        state["pending_notification"] = monitor.merge_pending(None, None, report)
+        state = validate_state(json.loads(json.dumps(state)))
+        with patch.object(monitor, "pending_due", return_value=True), patch.object(monitor, "send_new_chapter") as send:
+            monitor.try_deliver_pending(state, RunResult())
+        send.assert_called_once()
+        self.assertEqual(state["latest_seen"], 3226)
+        self.assertTrue(notification_body(*send.call_args.args[1:]).endswith(f"Rentry [{CONFIG.url}]"))
+
+    def test_pending_first_link_rechecks_fresh_titles_before_merge(self):
+        second = ChapterReport(CONFIG.name, 3270, "Second", parsers.rentry_chapter_url(3270))
+        third = ChapterReport(CONFIG.name, 3271, "Third", parsers.rentry_chapter_url(3271))
+        peer = ChapterReport(OTHER.name, 3269, "Different title", OTHER.url)
+        other_peer = ChapterReport("Telegram", 3269, "First", "")
+        for peers, pages, keep in [
+            ([], [], True),
+            ([peer], [requests.Timeout()], True),
+            ([peer], [page(3269, "First", "Other Novel")], False),
+            ([peer], [HttpFetchError("noncanonical_chapter_url")], False),
+            ([peer], [page(3269, "First", "Shadow Slave").replace('href="https://rentry.co/3270ss"',
+                                                                  'href="https://other.example/"')], False),
+            ([peer], [page(3269, "First")], True),
+            ([peer], [page(3269, None)], True),
+            ([peer], [page(3270, "First", "Shadow Slave")], False),
+            ([peer], [page(3270, "First", "Shadow Slave").replace('href="https://rentry.co/3270ss"',
+                                                                  'href="https://rentry.co/3269ss"')], False),
+            ([peer], [page(3269, "First", "Shadow Slave").replace('rel="canonical"', 'rel="other"')], True),
+            ([peer], [page(3269, "First", "Shadow Slave")], False),
+            ([peer, other_peer], [], False),
+        ]:
+            with self.subTest(case=pages[0][:100] if pages and isinstance(pages[0], str) else pages, keep=keep):
+                state = watching_state()
+                state.update(latest_seen=3268, target_chapter=3270, latest_webnovel=3270)
+                with patch.object(monitor, "check_public_sites", side_effect=[[second], [third, *peers]]), patch.object(
+                    parsers, "fetch_html", side_effect=[page(3269, "First", "Shadow Slave"), *pages]
+                ) as fetch, patch.object(monitor, "send_new_chapter", side_effect=NotificationDeliveryError("http_error", 503)):
+                    monitor.run_watch_free_sites(state, RunResult())
+                    state = validate_state(json.loads(json.dumps(state)))
+                    state.update(target_chapter=3271, latest_webnovel=3271)
+                    with patch.object(monitor, "pending_due", return_value=False):
+                        monitor.run_watch_free_sites(state, RunResult())
+                self.assertEqual(fetch.call_count, 1 + len(pages))
+                state = validate_state(json.loads(json.dumps(state)))
+                self.assertEqual("first_chapter_link" in state["pending_notification"], keep)
+                with patch.object(monitor, "pending_due", return_value=True), patch.object(monitor, "send_new_chapter") as send:
+                    monitor.try_deliver_pending(state, RunResult())
+                    monitor.try_deliver_pending(state, RunResult())
+                send.assert_called_once()
+                url = parsers.rentry_chapter_url(3269) if keep else CONFIG.url
+                self.assertTrue(notification_body(*send.call_args.args[1:]).endswith(f"Rentry [{url}]"))
+
+    def test_first_link_survives_reload_advancement_and_exactly_one_delivery(self):
+        state = watching_state()
+        state.update(latest_seen=3268, target_chapter=3270, latest_webnovel=3270, target_title="Second")
+        second = ChapterReport(CONFIG.name, 3270, "Second", parsers.rentry_chapter_url(3270))
+        third = ChapterReport(CONFIG.name, 3271, "Third", parsers.rentry_chapter_url(3271))
+        with patch.dict(monitor.os.environ, {"NTFY_NEWCHAPTER": "topic"}), patch.object(
+            parsers, "fetch_html", side_effect=[page(3269, "First", "Shadow Slave")]
+        ) as fetch, patch.object(monitor, "check_public_sites", side_effect=[[second], [third]]) as poll, patch(
+            "shadow_slave_monitor.notifications._post_ntfy", side_effect=[NotificationDeliveryError("http_error", 503), None]
+        ) as post:
+            monitor.run_watch_free_sites(state, RunResult())
+            first_pending = copy.deepcopy(state["pending_notification"])
+            self.assertEqual(first_pending["first_chapter_link"]["chapter"], 3269)
+            state = validate_state(json.loads(json.dumps(state)))
+            state.update(latest_webnovel=3271, target_chapter=3271, target_title="Third")
+            with patch.object(monitor, "pending_due", return_value=False):
+                monitor.run_watch_free_sites(state, RunResult())
+            advanced = state["pending_notification"]
+            for key in ("first_chapter_link", "first_pending_chapter", "previous_seen", "next_retry_at", "attempt_count"):
+                self.assertEqual(advanced[key], first_pending[key])
+            self.assertEqual(advanced["latest_pending_chapter"], 3271)
+            state = validate_state(json.loads(json.dumps(state)))
+            with patch.object(monitor, "pending_due", return_value=True):
+                monitor.run_watch_free_sites(state, RunResult())
+                monitor.try_deliver_pending(state, RunResult())
+            self.assertEqual(post.call_count, 2)
+            self.assertIn("3 new chapters", post.call_args.args[2])
+            self.assertIn("Latest Chapter: 3271 — Third", post.call_args.args[2])
+            self.assertTrue(post.call_args.args[2].endswith("Rentry [https://rentry.co/3269ss]"))
+            fetch.assert_called_once_with(CONFIG, parsers.rentry_chapter_url(3269), allow_redirects=False)
+            self.assertEqual(poll.call_count, 2)
+            self.assertEqual(state["latest_seen"], 3271)
+            self.assertIsNone(state["pending_notification"])
+
+    def test_failed_single_chapter_notification_reconstructs_same_link(self):
         pending_fields = {
             "previous_seen", "first_pending_chapter", "latest_pending_chapter", "title", "sources", "url",
             "created_at", "first_failure_at", "last_attempt_at", "next_retry_at", "attempt_count",
-            "last_error_category", "last_http_status",
+            "last_error_category", "last_http_status", "first_chapter_link",
         }
         for sources, expected_lines, url in (
             ("Rentry", ["Rentry [https://rentry.co/3225ss]"], "https://rentry.co/"),

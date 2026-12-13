@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import asdict
 from datetime import timedelta
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -10,8 +11,8 @@ import requests
 
 from shadow_slave_monitor.config import NTFY_BASE_URL, NTFY_BODY_MAX_BYTES, NTFY_CONNECT_TIMEOUT_SECONDS, NTFY_READ_TIMEOUT_SECONDS, PENDING_RETRY_DELAYS_SECONDS, PENDING_RETRY_MAX_DELAY_SECONDS, PUBLIC_SITES
 from shadow_slave_monitor.http_client import safe_exception_category
-from shadow_slave_monitor.models import ChapterReport
-from shadow_slave_monitor.parsers import rentry_chapter_url
+from shadow_slave_monitor.models import ChapterReport, ReadingLink, first_new_chapter
+from shadow_slave_monitor.parsers import ParseError, chapter_validity_category, rentry_chapter_url
 from shadow_slave_monitor.state_manager import parse_int
 from shadow_slave_monitor.timeutil import iso_now, parse_iso_datetime, utc_now
 
@@ -46,9 +47,8 @@ _SOURCE_DISPLAY_NAMES = {"ShadowSlave.Space": "ShadowSlave Space"}
 
 def new_chapter_count(previous_seen: int | None, latest_chapter: int) -> int:
     """Return the actual chapter gap, with one as the safe fallback."""
-    if previous_seen is not None and previous_seen < latest_chapter:
-        return latest_chapter - previous_seen
-    return 1
+    first = first_new_chapter(previous_seen, latest_chapter)
+    return latest_chapter - first + 1 if first is not None else 1
 
 
 def source_names(source: str) -> list[str]:
@@ -60,16 +60,25 @@ def source_names(source: str) -> list[str]:
     return [*known, *(name for name in unique if name not in configured)]
 
 
-def source_lines(source: str, *, chapter: int, include_urls: bool = True, emergency: bool = False) -> list[str]:
+def reading_link_for_report(previous_seen: int | None, report: ChapterReport) -> ReadingLink | None:
+    first = first_new_chapter(previous_seen, report.chapter)
+    names = source_names(report.source)
+    if report.reading_link and report.reading_link.matches(first, names):
+        return report.reading_link
+    # Ordinary exact-target attribution already verifies publication for this source,
+    # even when the aggregate URL belongs to another member of the report.
+    if (first is not None and first == report.chapter and "Rentry" in names
+            and report.strategy not in {"emergency", "pending"}):
+        return ReadingLink("Rentry", first, rentry_chapter_url(first))
+    return None
+
+
+def source_lines(source: str, *, reading_link: ReadingLink | None = None, include_urls: bool = True) -> list[str]:
     names = source_names(source)
     configured_urls = {site.name: site.url for site in PUBLIC_SITES}
     lines = []
     for name in names:
-        url = configured_urls.get(name)
-        if name == "Rentry" and include_urls and not emergency:
-            # No chapter index: derive this link from the verified number, since
-            # the aggregate report URL may belong to a different source.
-            url = rentry_chapter_url(chapter)
+        url = reading_link.url if reading_link and reading_link.source == name else configured_urls.get(name)
         # Unknown historical attribution remains visible, but its stored URL is untrusted.
         label = _SOURCE_DISPLAY_NAMES.get(name, name)
         lines.append(f"{label} [{url}]" if include_urls and url else label)
@@ -80,6 +89,8 @@ def _fits_ntfy_body(body: str) -> bool:
     return len(body.encode("utf-8")) <= NTFY_BODY_MAX_BYTES
 
 def notification_body(previous_seen: int | None, latest: ChapterReport) -> str:
+    if chapter_validity_category(latest.chapter) is not None:
+        raise ParseError("chapter_data_invalid")
     count = new_chapter_count(previous_seen, latest.chapter)
     availability = (
         "There is 1 new chapter available on the free sites."
@@ -92,19 +103,19 @@ def notification_body(previous_seen: int | None, latest: ChapterReport) -> str:
     def build(lines: list[str], chapter_line: str = latest_line) -> str:
         return "\n".join([availability, chapter_line, "", heading, *lines])
 
-    body = build(source_lines(latest.source, chapter=latest.chapter, emergency=latest.strategy == "emergency"))
+    body = build(source_lines(latest.source, reading_link=reading_link_for_report(previous_seen, latest)))
     if _fits_ntfy_body(body):
         return body
 
     # URLs are the least important and largest optional part of an overlong body.
-    body = build(source_lines(latest.source, chapter=latest.chapter, include_urls=False))
+    body = build(source_lines(latest.source, include_urls=False))
     if _fits_ntfy_body(body):
         return body
 
     # Keep the chapter number and as many complete source names as possible.  Never
     # truncate a URL or split a Unicode character while applying this rare fallback.
     kept: list[str] = []
-    for name in source_lines(latest.source, chapter=latest.chapter, include_urls=False):
+    for name in source_lines(latest.source, include_urls=False):
         candidate = build([*kept, name], f"Latest Chapter: {latest.chapter}")
         if not _fits_ntfy_body(candidate):
             break
@@ -147,7 +158,7 @@ def pending_from_report(previous_seen: int | None, latest: ChapterReport, err: N
     status = err.status_code if isinstance(err, NotificationDeliveryError) else None
     category = err.category if isinstance(err, NotificationDeliveryError) else ("configuration_error" if err else None)
     delay = retry_delay_seconds(1, err.retry_after_seconds if isinstance(err, NotificationDeliveryError) else None)
-    return {
+    pending = {
         "previous_seen": previous_seen,
         "first_pending_chapter": (previous_seen + 1) if previous_seen is not None else latest.chapter,
         "latest_pending_chapter": latest.chapter,
@@ -163,13 +174,38 @@ def pending_from_report(previous_seen: int | None, latest: ChapterReport, err: N
         "last_http_status": status,
     }
 
+    link = reading_link_for_report(previous_seen, latest)
+    if link:
+        pending["first_chapter_link"] = asdict(link)
+    return pending
+
+
+def pending_reading_link(pending: dict[str, Any]) -> ReadingLink | None:
+    latest = pending["latest_pending_chapter"]
+    first = first_new_chapter(pending.get("previous_seen"), latest)
+    if first is None or first != pending.get("first_pending_chapter"):
+        return None
+    sources = pending["sources"]
+    if "first_chapter_link" in pending:
+        return ReadingLink.from_record(pending["first_chapter_link"], first, sources)
+    # Older writers saved only the endpoint. It proves the start of a single release.
+    if first == latest:
+        record = pending.get("emergency_provenance")
+        if record:
+            link = ReadingLink(record["source"], record["chapter"], record["evidence_url"])
+            return link if link.matches(first, sources) else None
+        if "Rentry" in sources:
+            return ReadingLink("Rentry", first, rentry_chapter_url(first))
+    return None
+
+
 def report_from_pending(pending: dict[str, Any]) -> tuple[int | None, ChapterReport]:
     previous_seen = parse_int(pending.get("previous_seen")) if pending.get("previous_seen") is not None else None
     sources = pending.get("sources") if isinstance(pending.get("sources"), list) else []
     source = ", ".join(source_names(",".join(str(s) for s in sources)))
     strategy = "emergency" if "emergency_provenance" in pending else "pending"
     return previous_seen, ChapterReport(source, int(pending["latest_pending_chapter"]), pending.get("title"),
-                                        pending.get("url", ""), strategy)
+                                        pending.get("url", ""), strategy, reading_link=pending_reading_link(pending))
 
 def pending_due(pending: dict[str, Any]) -> bool:
     due = parse_iso_datetime(pending.get("next_retry_at"))
@@ -184,17 +220,30 @@ def update_pending_after_failure(pending: dict[str, Any], err: NotificationDeliv
     pending["last_error_category"] = err.category if isinstance(err, NotificationDeliveryError) else "configuration_error"
     pending["last_http_status"] = err.status_code if isinstance(err, NotificationDeliveryError) else None
 
-def merge_pending(pending: dict[str, Any] | None, previous_seen: int | None, latest: ChapterReport, err: NotificationDeliveryError | NotificationConfigError | None = None) -> dict[str, Any]:
+def merge_pending(
+    pending: dict[str, Any] | None, previous_seen: int | None, latest: ChapterReport,
+    err: NotificationDeliveryError | NotificationConfigError | None = None, *,
+    destination_conflict: bool = False,
+) -> dict[str, Any]:
     if pending is None:
         return pending_from_report(previous_seen, latest, err)
-    if latest.chapter > int(pending["latest_pending_chapter"]):
+    if latest.chapter < pending["latest_pending_chapter"]:
+        return pending
+    original_link = pending_reading_link(pending)
+    if latest.chapter > pending["latest_pending_chapter"]:
         pending.pop("emergency_provenance", None)
         pending["latest_pending_chapter"] = latest.chapter
         pending["title"] = latest.title
         pending["url"] = latest.url
         pending["sources"] = source_names(latest.source)
-        return pending
-    if latest.chapter == int(pending["latest_pending_chapter"]) and "emergency_provenance" not in pending:
+    elif "emergency_provenance" not in pending:
         existing = ",".join(str(s) for s in pending.get("sources", []))
         pending["sources"] = source_names(f"{existing},{latest.source}")
+    first = first_new_chapter(previous_seen, latest.chapter)
+    pending.pop("first_chapter_link", None)
+    if not destination_conflict and previous_seen == pending["previous_seen"] and first == pending["first_pending_chapter"]:
+        for link in (original_link, reading_link_for_report(previous_seen, latest)):
+            if link and link.matches(first, pending["sources"]):
+                pending["first_chapter_link"] = asdict(link)
+                break
     return pending

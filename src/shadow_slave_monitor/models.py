@@ -3,6 +3,43 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+from shadow_slave_monitor.config import MIN_CHAPTER, MAX_CHAPTER
+from shadow_slave_monitor.emergency import emergency_evidence_url
+
+
+def first_new_chapter(previous: int | None, latest: int) -> int | None:
+    if type(latest) is not int or not MIN_CHAPTER <= latest <= MAX_CHAPTER:
+        return None
+    if previous is None:
+        return latest
+    if type(previous) is not int:
+        return None
+    if MIN_CHAPTER <= previous < latest:
+        return previous + 1
+    if previous == MIN_CHAPTER - 1 and latest == MIN_CHAPTER:
+        return latest
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class ReadingLink:
+    source: str
+    chapter: int
+    url: str
+
+    def matches(self, first: int | None, sources: list[str]) -> bool:
+        return (self.chapter == first and self.source in sources
+                and emergency_evidence_url(self.source, self.url, self.chapter)
+                and (self.source != "Telegram" or self.url.startswith(("https://telegra.ph/", "https://www.telegra.ph/"))))
+
+    @classmethod
+    def from_record(cls, record: object, first: int | None, sources: list[str]) -> ReadingLink | None:
+        if not isinstance(record, dict) or set(record) != {"source", "chapter", "url"}:
+            return None
+        link = cls(**record)
+        return link if link.matches(first, sources) else None
+
+
 class Health(StrEnum):
     HEALTHY = "healthy"
     DEGRADED = "degraded"
@@ -15,6 +52,7 @@ class ChapterReport:
     title: str | None
     url: str
     strategy: str = "unknown"
+    reading_link: ReadingLink | None = field(default=None, kw_only=True)
 
 @dataclass(frozen=True, slots=True)
 class VerifiedEmergencyReport(ChapterReport):
