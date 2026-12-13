@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlparse
 
-from shadow_slave_monitor.config import MIN_CHAPTER, MAX_CHAPTER, PUBLIC_SITES
+from shadow_slave_monitor.config import MIN_CHAPTER, MAX_CHAPTER, PUBLIC_SITES, TITLE_MAX_LENGTH
 
 RENTRY_EMERGENCY_LIMIT = 4
 EMERGENCY_SITES = {
@@ -34,3 +34,21 @@ def emergency_evidence_url(source: str, url: str, chapter: int) -> bool:
     if source == "Rentry":
         return url == f"https://rentry.co/{chapter}ss"
     return telegram_emergency_evidence_url(url, chapter, site.url)
+
+
+def valid_checkpoint(checkpoint: object, chapter: int) -> bool:
+    if not isinstance(checkpoint, dict) or set(checkpoint) != {
+        "version", "chapter", "url", "anchor_chapter", "anchor_type", "anchor_value", "digest",
+    }:
+        return False
+    anchor = checkpoint["anchor_chapter"]
+    value = checkpoint["anchor_value"]
+    return (type(checkpoint["version"]) is int and checkpoint["version"] == 1
+            and type(checkpoint["chapter"]) is int and checkpoint["chapter"] == chapter
+            and emergency_evidence_url("Rentry", checkpoint["url"], chapter)
+            and type(anchor) is int and MIN_CHAPTER <= anchor <= chapter
+            and isinstance(value, str) and value == value.strip() and 0 < len(value) <= TITLE_MAX_LENGTH
+            and (checkpoint["anchor_type"] == "label" and value == "Shadow Slave"
+                 or checkpoint["anchor_type"] == "matched_title" and anchor < chapter)
+            and isinstance(checkpoint["digest"], str)
+            and re.fullmatch(r"[a-f0-9]{64}", checkpoint["digest"]) is not None)

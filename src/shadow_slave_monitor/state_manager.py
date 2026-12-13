@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 
 from shadow_slave_monitor.config import MAX_CHAPTER, MIN_CHAPTER, MAX_WEBNOVEL_CYCLE, WEBNOVEL_EMERGENCY_FAILURE_LIMIT, PUBLIC_SITE_CONSECUTIVE_FAILURE_LIMIT, PUBLIC_SOURCE_PARSER_REVISION, PUBLIC_SITES, STATE_PATH, WATCHDOG_STATE_PATH
 from shadow_slave_monitor.timeutil import iso_now, parse_iso_datetime
-from shadow_slave_monitor.emergency import EMERGENCY_SITES, emergency_evidence_url
+from shadow_slave_monitor.emergency import EMERGENCY_SITES, emergency_evidence_url, valid_checkpoint
 
 VALID_MODES = {"watch_webnovel", "watch_free_sites"}
 LEGACY_TIMING_FIELDS = {"last_webnovel_check", "webnovel_skip_count"}
@@ -378,7 +378,12 @@ def _validate_notification_provenance(state: dict[str, Any]) -> None:
 
 
 def _emergency_record_url(record: Any) -> str:
-    if (not isinstance(record, dict) or set(record) != {"source", "chapter", "evidence_url"}
+    fields = {"source", "chapter", "evidence_url"}
+    if isinstance(record, dict) and "checkpoint" in record:
+        if record.get("source") != "Rentry" or not valid_checkpoint(record["checkpoint"], record.get("chapter")):
+            raise StateError("invalid continuity checkpoint")
+        fields.add("checkpoint")
+    if (not isinstance(record, dict) or set(record) != fields
             or not emergency_evidence_url(record["source"], record["evidence_url"], record["chapter"])):
         raise StateError("emergency provenance requires canonical source-specific chapter evidence")
     return EMERGENCY_SITES[record["source"]].url

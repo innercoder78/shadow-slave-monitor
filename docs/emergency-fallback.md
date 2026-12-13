@@ -84,6 +84,14 @@ promotes that evidence to top-level `emergency_provenance`. An ordinary
 authoritative target can supersede a pending emergency endpoint after recovery.
 The ordinary replacement has its own attribution.
 
+The selected Rentry endpoint carries one versioned checkpoint in its provenance.
+A pending retry promotes it on delivery. A newer Telegram endpoint or an
+ordinary pending replacement supersedes it. Historical delivered evidence can
+only authorize its exact baseline. Stale-artifact comparisons include the
+entire pending and delivered provenance records. Old records without a
+checkpoint still load without a migration write. An unlabelled predecessor in
+such a record requires independent title evidence to resume discovery.
+
 Earlier states can contain one shared Telegram record. Validation places an
 exact pending match in the pending notification. If the old writer overwrote
 the proof for an earlier delivered chapter above authority, the retained record
