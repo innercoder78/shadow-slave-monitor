@@ -2,8 +2,8 @@
 
 Rentry is **enabled** and remains last in source priority order. Its configured general
 notification URL is `https://rentry.co/`, with allowed host `rentry.co`.
-During ordinary monitoring, only a WebNovel-confirmed integer target in the existing
-chapter range produces a request to `https://rentry.co/{N}ss`. Missing target
+Ordinary discovery requests `https://rentry.co/{N}ss` for a WebNovel-confirmed
+integer target in the existing chapter range. Missing target
 context, including first setup, makes no request. Navigation links are inspected
 as structural evidence. All requests use locally constructed chapter URLs.
 
@@ -139,9 +139,22 @@ start a fresh chain. There is no historical backscan.
 
 ## Ordinary monitoring integration
 
-The example 3500 is eligible in ordinary monitoring only for that confirmed
-target. The emergency checker can reach it only through its bounded sequential
-scan. Existing HTTPS validation, response limits, timeouts and retries apply.
+A single-chapter notification uses the verified target number for the direct
+link, even when the aggregate report URL belongs to another source. For several
+chapters, the reading destination is one above the last successful notification.
+After accepting the new endpoint, the monitor can reuse exact first-chapter
+evidence or make one optional fetch of that page. It uses the existing
+publication and identity checks, with an authoritative expected title only
+when it belongs to that exact number. The verifier checks other available
+titles for contradictions and does not follow navigation. The limit is one
+page and three HTTP attempts under the existing transport retry policy.
+
+A verification failure leaves delivery available with the general URL. A
+pending retry reuses its stored evidence without fetching pages. When a later
+release extends the range, the original start and retry time stay in place.
+Older pending records still load. An ambiguous range or a change to a source
+without matching evidence gives the reader the general URL. State-writer
+conflict checks include the optional first-chapter evidence.
 
 Verified reports use ordinary source aggregation and notification deduplication.
 Notification titles, body structure, general source URLs, source ordering,

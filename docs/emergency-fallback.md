@@ -75,14 +75,21 @@ outcome for the current cycle. The watchdog continues to recognize degraded
 operation as functioning.
 
 Only WebNovel updates `latest_webnovel`. Successful delivery updates
-`latest_seen`. Emergency messages use the winning source's configured general
-URL, including on retry. The chapter-specific evidence URL stays in provenance.
+`latest_seen`. Emergency messages use the winning source's accepted evidence for the first
+new chapter when the scan identified an exact destination. A tied endpoint
+keeps Telegram attribution. If the winner has no exact first-chapter evidence,
+or one post covers multiple chapters, the message uses its general URL. Link
+selection runs after conflict rejection and adds no requests to either check.
+The latest chapter's evidence URL stays in endpoint provenance.
 A failed send stores the evidence inside `pending_notification.emergency_provenance`.
 A later verified advance replaces the pending endpoint and its evidence while
 preserving the range start, attempt count and next retry. Successful retry
 promotes that evidence to top-level `emergency_provenance`. An ordinary
 authoritative target can supersede a pending emergency endpoint after recovery.
-The ordinary replacement has its own attribution.
+The ordinary replacement has its own attribution. The optional pending
+`first_chapter_link` stores the reading destination separately. A retry can reuse
+it while the chapter and displayed source still match. A later endpoint that
+uses the same post for a different chapter makes that post ambiguous.
 
 When the accepted Rentry chain reaches the selected chapter, its versioned
 checkpoint accompanies that endpoint. On a tie, Telegram supplies the single

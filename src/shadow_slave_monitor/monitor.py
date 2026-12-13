@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from dataclasses import replace
 from enum import StrEnum
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -12,10 +13,10 @@ from typing import Any
 
 from shadow_slave_monitor.config import MONITOR_RESULT_PATH, PUBLIC_SITE_CONSECUTIVE_FAILURE_LIMIT, PUBLIC_SITE_ORDER, PUBLIC_SITE_WORKERS, PUBLIC_SITES, PUBLIC_SOURCE_RECOVERY_PROBE_INTERVAL, PUBLIC_SOURCE_RECOVERY_PROBE_WINDOW, STATE_PATH, SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT, WEBNOVEL_CHECK_INTERVAL, WEBNOVEL_CHECK_WINDOW, WEBNOVEL_EMERGENCY_FAILURE_LIMIT, WEBNOVEL_SOURCE
 from shadow_slave_monitor.diagnostics import diagnostic_summary
-from shadow_slave_monitor.models import VerifiedEmergencyReport, ChapterReport, Health, RunResult
+from shadow_slave_monitor.models import VerifiedEmergencyReport, ChapterReport, Health, ReadingLink, RunResult, first_new_chapter
 from shadow_slave_monitor.emergency import EMERGENCY_SITES, RENTRY_EMERGENCY_LIMIT, emergency_evidence_url
-from shadow_slave_monitor.notifications import NotificationConfigError, NotificationDeliveryError, merge_pending, pending_due, report_from_pending, send_new_chapter, update_pending_after_failure
-from shadow_slave_monitor.parsers import ParseError, check_public_site, check_webnovel, check_rentry_emergency, check_telegram_emergency_reports, require_valid_webnovel_report
+from shadow_slave_monitor.notifications import NotificationConfigError, NotificationDeliveryError, merge_pending, pending_due, pending_reading_link, report_from_pending, send_new_chapter, update_pending_after_failure
+from shadow_slave_monitor.parsers import ParseError, check_public_site, check_webnovel, check_rentry, check_rentry_emergency, check_telegram_emergency_reports, require_valid_webnovel_report
 from shadow_slave_monitor.state_manager import StateError, load_state, parse_int, save_state
 from shadow_slave_monitor.timeutil import utc_now
 
@@ -215,6 +216,8 @@ def try_deliver_pending(state: dict[str, Any], result: RunResult) -> PendingDeli
         return PendingDeliveryOutcome.NONE
     previous_seen, report = report_from_pending(pending)
     latest_seen = parse_int(state.get("latest_seen"))
+    if previous_seen != latest_seen:
+        report = replace(report, reading_link=None)
     if latest_seen is not None and report.chapter <= latest_seen:
         result.fail("pending notification is not newer than latest_seen")
         return PendingDeliveryOutcome.NOT_DELIVERED
@@ -367,12 +370,19 @@ def run_emergency_checks(state: dict[str, Any], result: RunResult) -> None:
         if isinstance(peer, VerifiedEmergencyReport) and peer.chapter == evidence.chapter:
             provenance["checkpoint"] = peer.checkpoint
             break
+    first = first_new_chapter(state["latest_seen"], evidence.chapter)
+    # A grouped post may also cover another chapter, even on a later pending advance.
+    other_chapter_urls = {r.url for r in candidates if r.chapter != first}
+    link = next((ReadingLink(r.source, r.chapter, r.url) for r in candidates
+                 if r.source == evidence.source and r.chapter == first and r.url not in other_chapter_urls), None)
     report = ChapterReport(evidence.source, evidence.chapter, evidence.title,
-                           EMERGENCY_SITES[evidence.source].url, "emergency")
+                           EMERGENCY_SITES[evidence.source].url, "emergency", reading_link=link)
     if pending is None:
         queue_or_send(state, report, result)
     else:
-        state["pending_notification"] = merge_pending(pending, state["latest_seen"], report)
+        state["pending_notification"] = merge_pending(
+            pending, state["latest_seen"], report, other_chapter_urls=other_chapter_urls,
+        )
     if state["pending_notification"] is None:
         state["emergency_provenance"] = provenance
     else:
@@ -439,6 +449,45 @@ def run_watch_webnovel(state: dict[str, Any], result: RunResult) -> None:
         state["target_url"] = official.url
         logging.info("WebNovel is ahead; now watching public sites for chapter %s.", official.chapter)
 
+def ordinary_reading_link(state: dict[str, Any], latest: ChapterReport, reports: list[ChapterReport],
+                          original_target: int, original_title: str | None) -> ReadingLink | None:
+    """Optionally check the first page once, after the notification endpoint is accepted."""
+    first = first_new_chapter(state["latest_seen"], latest.chapter)
+    displayed = latest.source.split(", ")
+    if first is None or first == latest.chapter or "Rentry" not in displayed:
+        return None
+    pending = state.get("pending_notification")
+    if pending:
+        if (first != pending["first_pending_chapter"] or state["latest_seen"] != pending["previous_seen"]
+                or latest.chapter <= pending["latest_pending_chapter"]):
+            return None
+        retained = pending_reading_link(pending)
+        if retained and retained.matches(first, displayed):
+            return retained
+    # Never use the later endpoint title to corroborate the first page.
+    expected_title = original_title if original_target == first else None
+    site = next((s for s in PUBLIC_SITES if s.enabled and s.name == "Rentry"), None)
+    if site is None:
+        return None
+    try:
+        peer_titles = {" ".join(r.title.casefold().split()) for r in reports if r.chapter == first and r.title}
+        report = next((r for r in reports if r.source == site.name and r.chapter == first), None)
+        if report is None:
+            report = check_rentry(site, first, expected_title)
+        if report is None or report.source != site.name or report.chapter != first:
+            return None
+        if report.title:
+            peer_titles.add(" ".join(report.title.casefold().split()))
+        if expected_title:
+            peer_titles.add(" ".join(expected_title.casefold().split()))
+        link = ReadingLink(report.source, report.chapter, report.url)
+        if len(peer_titles) <= 1 and link.matches(first, [site.name]):
+            return link
+    except Exception as exc:
+        logging.info("Optional first-chapter link unavailable: %s", type(exc).__name__)
+    return None
+
+
 def run_watch_free_sites(state: dict[str, Any], result: RunResult) -> None:
     pending_outcome = try_deliver_pending(state, result)
     if pending_outcome == PendingDeliveryOutcome.DELIVERED:
@@ -454,6 +503,7 @@ def run_watch_free_sites(state: dict[str, Any], result: RunResult) -> None:
     )
     if not reports:
         return
+    original_target, original_title = target, state.get("target_title")
     highest = max(r.chapter for r in reports)
     official = None
     if highest > target:
@@ -485,6 +535,9 @@ def run_watch_free_sites(state: dict[str, Any], result: RunResult) -> None:
         # not to the title-less public page. Keep the parser report unmodified.
         logging.info("Using WebNovel-confirmed title for verified chapter %s.", target)
         exact = ChapterReport(exact.source, exact.chapter, state["target_title"], exact.url, exact.strategy)
+    link = ordinary_reading_link(state, exact, reports, original_target, original_title)
+    if link:
+        exact = replace(exact, reading_link=link)
     if state.get("pending_notification") is None:
         queue_or_send(state, exact, result)
     else:

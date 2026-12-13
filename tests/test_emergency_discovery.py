@@ -294,11 +294,13 @@ class TwoSourceDeliveryTests(unittest.TestCase):
         self.assertIsNone(self.state["emergency_provenance"])
         evidence = pending["emergency_provenance"]
         self.assertEqual(evidence["checkpoint"]["chapter"], 3227)
+        self.assertEqual(pending["first_chapter_link"], first["first_chapter_link"])
         self.send.side_effect = None
         with patch.object(monitor, "pending_due", return_value=True):
             monitor.try_deliver_pending(self.state, RunResult())
         self.assertEqual(self.state["emergency_provenance"], evidence)
         self.assertEqual(self.state["latest_seen"], 3227)
+        self.assertTrue(notification_body(*self.send.call_args.args[1:]).endswith("Rentry [https://rentry.co/3226ss]"))
 
     def test_resumed_scan_bound_and_telegram_conflict(self):
         self.pages = {3225: page(3225, "Baseline"), 3226: page(3226, None)}
@@ -324,7 +326,7 @@ class TwoSourceDeliveryTests(unittest.TestCase):
         self.assertEqual(self.cycle(), Health.DEGRADED)
         self.assertEqual(self.state["latest_seen"], 3226)
         report = self.send.call_args.args[-1]
-        self.assertIn("Rentry [https://rentry.co/]", notification_body(3225, report))
+        self.assertIn("Rentry [https://rentry.co/3226ss]", notification_body(3225, report))
         self.assertEqual(self.state["emergency_provenance"]["evidence_url"], "https://rentry.co/3226ss")
         self.pages[3227] = page(3227, "Second")
         self.assertEqual(self.cycle(), Health.DEGRADED)
@@ -333,6 +335,59 @@ class TwoSourceDeliveryTests(unittest.TestCase):
         self.telegram = message(3227, "Second")
         self.cycle()
         self.assertEqual(self.send.call_count, 2)
+
+    def test_multi_chapter_titleless_chain_and_tie_use_winners_first_page(self):
+        self.pages = {3225: page(3225, "Baseline"), 3226: page(3226, None), 3227: page(3227, None)}
+        for channel, expected in [
+            (message(3225, "Baseline"), "Rentry [https://rentry.co/3226ss]"),
+            (message(3226, "First") + message(3227, "Second"), "Telegram [https://telegra.ph/3226-First-10-25]"),
+            (message(3227, "Second"), f"Telegram [{SOURCE.url}]"),
+        ]:
+            with self.subTest(expected=expected):
+                self.state = active()
+                self.telegram = channel
+                with patch.object(parsers, "fetch_html", wraps=parsers.fetch_html) as fetch:
+                    self.cycle()
+                self.assertEqual([c.args[1] for c in fetch.call_args_list if c.args[0] == CONFIG],
+                                 [parsers.rentry_chapter_url(n) for n in (3226, 3225, 3227, 3228)])
+                body = notification_body(*self.send.call_args.args[1:])
+                self.assertTrue(body.endswith(expected), body)
+                self.assertIn("2 new chapters", body)
+                self.assertEqual(self.state["emergency_provenance"]["checkpoint"]["chapter"], 3227)
+
+    def test_stale_pending_artifact_conflicts_on_reading_evidence_alone(self):
+        self.pages = {3226: page(3226, "First", "Shadow Slave"), 3227: page(3227, None)}
+        self.send.side_effect = NotificationDeliveryError("http_error", 503)
+        self.cycle()
+        stale = copy.deepcopy(self.state)
+        del stale["pending_notification"]["first_chapter_link"]
+        self.assertEqual(validate_state(stale), stale)
+        self.assertFalse(state_writer.monitor_artifact_superseded(self.state, stale))
+        self.assertFalse(state_writer.monitor_artifact_superseded(stale, self.state))
+        for state in (self.state, stale):
+            state["pending_notification"].pop("emergency_provenance")
+            state["latest_webnovel"] = 3228
+        self.state["pending_notification"]["latest_pending_chapter"] = 3228
+        self.assertFalse(state_writer.monitor_artifact_superseded(validate_state(self.state), validate_state(stale)))
+
+    def test_shared_channel_post_loses_direct_link_on_pending_advance(self):
+        self.telegram = message(3226, "First", link=False)
+        self.send.side_effect = NotificationDeliveryError("http_error", 503)
+        self.cycle()
+        first = self.state["pending_notification"]["first_chapter_link"]
+        self.assertEqual(first["url"], "https://t.me/shadow_slave_fastes/3226")
+        self.telegram = message(3227, "Second", link=False).replace(
+            "https://t.me/shadow_slave_fastes/3227", first["url"]
+        )
+        self.cycle()
+        self.assertNotIn("first_chapter_link", self.state["pending_notification"])
+        self.state["pending_notification"]["first_chapter_link"] = first
+        self.state = validate_state(json.loads(json.dumps(self.state)))
+        self.assertNotIn("first_chapter_link", self.state["pending_notification"])
+        self.send.side_effect = None
+        with patch.object(monitor, "pending_due", return_value=True):
+            monitor.try_deliver_pending(self.state, RunResult())
+        self.assertTrue(notification_body(*self.send.call_args.args[1:]).endswith(f"Telegram [{SOURCE.url}]"))
 
     def test_equal_and_different_chapters_and_conflicting_chains(self):
         for tg, numbered, winner, chapter in (
@@ -416,7 +471,7 @@ class TwoSourceDeliveryTests(unittest.TestCase):
             monitor.run_watch_free_sites(self.state, RunResult())
         self.assertEqual(self.state["latest_seen"], 3228)
         self.assertEqual(self.state["emergency_provenance"], delivered)
-        self.assertIn("Rentry [https://rentry.co/3228ss]", notification_body(*self.send.call_args.args[1:]))
+        self.assertIn("Rentry [https://rentry.co/]", notification_body(*self.send.call_args.args[1:]))
         self.assertEqual(validate_state(self.state), self.state)
 
     def test_invalid_records_and_stale_pending_evidence(self):

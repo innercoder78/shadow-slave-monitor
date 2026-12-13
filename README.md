@@ -12,6 +12,10 @@ Once the chapter is found, the monitor sends a notification through ntfy and ret
 
 If an ntfy notification fails, it is saved and retried later (but it is VERY rare for the ntfy service to have problems). The monitor continues checking for newer chapters in the meantime and can combine several pending chapters into one notification.
 
+If the last successful notification covered chapter 3268 and chapters through 3271 become available, the next notification announces three chapters and shows the title of 3271. A verified chapter link opens 3269. The monitor tracks successful notifications only. It has no record of which chapters a subscriber has read.
+
+A failed delivery keeps its original starting chapter when newer releases join the retry. Each displayed source uses a direct link only when the monitor has verified that source for the start of the range. Otherwise it shows the configured general URL, or just the name for an unknown historical source.
+
 After four distinct failed scheduled checks of the paid source, a persistent
 emergency fallback can detect independently verified chapters from two configured
 public sources. It checks each source once per eligible 20-minute cycle, remains active through

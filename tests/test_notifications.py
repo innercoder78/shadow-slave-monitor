@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from shadow_slave_monitor.config import MAX_CHAPTER, MIN_CHAPTER, NTFY_BODY_MAX_BYTES, PUBLIC_SITES
-from shadow_slave_monitor.models import ChapterReport
+from shadow_slave_monitor.models import ChapterReport, ReadingLink, first_new_chapter
 from shadow_slave_monitor.notifications import (
     NEW_CHAPTER_NOTIFICATION_TITLE,
     merge_pending,
@@ -85,6 +85,41 @@ class NewChapterNotificationTests(unittest.TestCase):
                         f"Rentry [https://rentry.co/{chapter}ss]",
                     )
 
+    def test_reading_range_boundaries_and_first_time(self):
+        for previous, latest, expected in [
+            (3268, 3271, 3269), (None, 3271, 3271), (None, MIN_CHAPTER, MIN_CHAPTER),
+            (MAX_CHAPTER - 2, MAX_CHAPTER, MAX_CHAPTER - 1), (3, 3, None), (4, 3, None),
+            (True, 3, None), ("2", 3, None), (-1, 3, None), (0, 3, None),
+            (None, 0, None), (MAX_CHAPTER, MAX_CHAPTER + 1, None),
+        ]:
+            with self.subTest(previous=previous, latest=latest):
+                self.assertEqual(first_new_chapter(previous, latest), expected)
+        report = ChapterReport("Rentry", MAX_CHAPTER, None, "")
+        self.assertIn(f"/{MAX_CHAPTER}ss]", notification_body(None, report))
+        self.assertTrue(notification_body(MAX_CHAPTER, report).endswith("Rentry [https://rentry.co/]"))
+
+    def test_first_link_must_match_range_source_identity_and_url(self):
+        good = ReadingLink("Rentry", 3269, "https://rentry.co/3269ss")
+        sources = "Rentry, Historical, Chikari"
+        for evidence, tail in [
+            (good, good.url),
+            (ReadingLink("rentry", 3269, good.url), "https://rentry.co/"),
+            (ReadingLink("Historical", 3269, good.url), "https://rentry.co/"),
+            (ReadingLink("Rentry", 3271, "https://rentry.co/3271ss"), "https://rentry.co/"),
+            (ReadingLink("Rentry", 3269, "https://rentry.co/3271ss"), "https://rentry.co/"),
+            (ReadingLink("Rentry", 3269, good.url + "?token=private"), "https://rentry.co/"),
+        ]:
+            with self.subTest(evidence=evidence):
+                report = ChapterReport(sources, 3271, "Latest", "https://untrusted.example", reading_link=evidence)
+                body = notification_body(3268, report)
+                self.assertEqual(body.splitlines()[4:], [
+                    "Chikari [https://chikari.moe/novels/shadow-slave]",
+                    f"Rentry [{tail}]", "Historical",
+                ])
+                self.assertIn("3 new chapters", body)
+                self.assertIn("Latest Chapter: 3271 — Latest", body)
+                self.assertNotIn("3271ss", body)
+
     def test_rentry_stays_last_with_mixed_sources_ordering_and_deduplication(self) -> None:
         self.assertEqual(PUBLIC_SITES[-1].name, "Rentry")
         source = " Rentry, Mystery Site, ShadowSlave.Space, Chikari, Rentry, Chikari "
@@ -94,7 +129,7 @@ class NewChapterNotificationTests(unittest.TestCase):
                          "Latest Chapter: 3225 — Chapter Title\n\nSOURCES:\n"
                          "Chikari [https://chikari.moe/novels/shadow-slave]\n"
                          "ShadowSlave Space [https://shadowslave.space]\n"
-                         "Rentry [https://rentry.co/3225ss]\nMystery Site")
+                         "Rentry [https://rentry.co/]\nMystery Site")
         self.assertEqual(report.source, source)
 
     def test_rentry_notification_rejects_invalid_chapter_numbers(self) -> None:
@@ -242,6 +277,14 @@ class NewChapterNotificationTests(unittest.TestCase):
                 self.assertEqual(body, expected)
                 self.assertLessEqual(len(body.encode("utf-8")), limit)
 
+    def test_multi_chapter_size_fallback_drops_the_entire_first_link(self):
+        title = "界" * 40
+        first = ReadingLink("Rentry", 3269, "https://rentry.co/3269ss")
+        report = ChapterReport("Rentry", 3271, title, "", reading_link=first)
+        expected = f"There are 3 new chapters available on the free sites.\nLatest Chapter: 3271 — {title}\n\nSOURCE:\nRentry"
+        with patch("shadow_slave_monitor.notifications.NTFY_BODY_MAX_BYTES", len(expected.encode())):
+            self.assertEqual(notification_body(3268, report), expected)
+
     def test_rentry_body_size_fallbacks_remove_urls_without_using_homepage(self) -> None:
         availability = "There is 1 new chapter available on the free sites.\n"
         cases = [
@@ -303,6 +346,37 @@ class PendingNotificationTests(unittest.TestCase):
         self.assertEqual((pending["title"], pending["url"]), ("Newer", "https://new.example"))
         pending = merge_pending(pending, 3115, self.report("Chikari", 3117, "Still ignored", "https://ignored.example"))
         self.assertEqual(pending["sources"], ["Chikari", "Telegram"])
+
+    def test_legacy_ranges_with_conflicting_starts_deliver_without_direct_link(self):
+        for previous, first in ((3115, 3115), (3115, 3117), (3115, 3118), (None, 3116)):
+            with self.subTest(previous=previous, first=first):
+                pending = pending_from_report(previous, self.report("Rentry", 3117, "Latest", ""))
+                pending["first_pending_chapter"] = first
+                pending.pop("first_chapter_link", None)
+                loaded = validate_pending(pending, previous)
+                self.assertEqual(validate_pending(loaded, previous), loaded)
+                body = notification_body(*report_from_pending(loaded))
+                self.assertIn("Latest Chapter: 3117 — Latest", body)
+                self.assertTrue(body.endswith("Rentry [https://rentry.co/]"))
+
+    def test_legacy_single_proof_survives_advance_only_for_same_source(self):
+        pending = pending_from_report(3115, self.report("Rentry", 3116, "First", ""))
+        del pending["first_chapter_link"]
+        pending = merge_pending(pending, 3115, self.report("Rentry", 3118, "Latest", ""))
+        self.assertTrue(notification_body(*report_from_pending(pending)).endswith("Rentry [https://rentry.co/3116ss]"))
+        pending = merge_pending(pending, 3115, self.report("Historical", 3119, "Later", "https://private.example"))
+        self.assertNotIn("first_chapter_link", pending)
+        self.assertTrue(notification_body(*report_from_pending(pending)).endswith("SOURCE:\nHistorical"))
+
+    def test_invalid_optional_evidence_is_dropped_on_reload(self):
+        pending = pending_from_report(3115, self.report("Rentry", 3118, "Latest", ""))
+        for record in (True, {"chapter": 3116}, {"source": "Rentry", "chapter": 3116, "url": "https://rentry.co/3117ss"},
+                       {"source": "Telegram", "chapter": 3116, "url": "https://telegra.ph/3116-First"}):
+            with self.subTest(record=record):
+                loaded = validate_pending({**pending, "first_chapter_link": record}, 3115)
+                self.assertEqual(validate_pending(loaded, 3115), pending)
+                self.assertNotIn("first_chapter_link", loaded)
+                self.assertTrue(notification_body(*report_from_pending(loaded)).endswith("Rentry [https://rentry.co/]"))
 
     def test_legacy_pending_state_still_migrates(self) -> None:
         legacy = {
