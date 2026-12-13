@@ -132,12 +132,12 @@ def _failure(
     elif isinstance(exc, parsers.ParseError):
         result.category = "PARSE_ERROR"
         result.classification = parsers.parser_code(exc.reason)
+        if result.classification == "PARSE_NO_CHAPTER_LINKS" and getattr(exc, "challenge", False) is True:
+            result.classification = "PAGE_CHALLENGE_SUSPECTED"
     else:
         return result
     # The shared renderer allowlists reasons, codes, counters and source hosts.
-    # TLS is classified above because the shared renderer groups it with connection errors.
-    if result.category != "TLS_ERROR":
-        result.detail = diagnostic_summary(source, exc)
+    result.detail = diagnostic_summary(source, exc)
     return result
 
 

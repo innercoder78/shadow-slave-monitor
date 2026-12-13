@@ -11,12 +11,11 @@ from pathlib import Path
 from typing import Any
 
 from shadow_slave_monitor.config import MONITOR_RESULT_PATH, PUBLIC_SITE_CONSECUTIVE_FAILURE_LIMIT, PUBLIC_SITE_ORDER, PUBLIC_SITE_WORKERS, PUBLIC_SITES, PUBLIC_SOURCE_RECOVERY_PROBE_INTERVAL, PUBLIC_SOURCE_RECOVERY_PROBE_WINDOW, STATE_PATH, SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT, WEBNOVEL_CHECK_INTERVAL, WEBNOVEL_CHECK_WINDOW, WEBNOVEL_EMERGENCY_FAILURE_LIMIT, WEBNOVEL_SOURCE
-from shadow_slave_monitor.http_client import safe_exception_category
 from shadow_slave_monitor.diagnostics import diagnostic_summary
 from shadow_slave_monitor.models import ChapterReport, Health, RunResult
-from shadow_slave_monitor.emergency import telegram_emergency_evidence_url
+from shadow_slave_monitor.emergency import EMERGENCY_SITES, RENTRY_EMERGENCY_LIMIT, emergency_evidence_url
 from shadow_slave_monitor.notifications import NotificationConfigError, NotificationDeliveryError, merge_pending, pending_due, report_from_pending, send_new_chapter, update_pending_after_failure
-from shadow_slave_monitor.parsers import ParseError, check_public_site, check_webnovel, check_telegram_emergency, require_valid_webnovel_report
+from shadow_slave_monitor.parsers import ParseError, check_public_site, check_webnovel, check_rentry_emergency, check_telegram_emergency_reports, require_valid_webnovel_report
 from shadow_slave_monitor.state_manager import StateError, load_state, parse_int, save_state
 from shadow_slave_monitor.timeutil import utc_now
 
@@ -204,7 +203,7 @@ def required_webnovel_check(state: dict[str, Any], result: RunResult) -> Chapter
         require_valid_webnovel_report(report)
     except Exception as exc:
         result.fail("WebNovel could not be requested or parsed while needed")
-        logging.error("WebNovel check failed safely: category=%s type=%s", safe_exception_category(exc), type(exc).__name__)
+        logging.error("%s", diagnostic_summary(WEBNOVEL_SOURCE, exc))
         return None
     if not update_webnovel(state, report, result):
         return None
@@ -234,6 +233,8 @@ def try_deliver_pending(state: dict[str, Any], result: RunResult) -> PendingDeli
     state["latest_title"] = report.title
     state["latest_url"] = report.url
     state["pending_notification"] = None
+    if "emergency_provenance" in pending:
+        state["emergency_provenance"] = pending["emergency_provenance"]
     set_watch_webnovel(state)
     return PendingDeliveryOutcome.DELIVERED
 
@@ -296,34 +297,66 @@ def report_persisted_webnovel_outage(state: dict[str, Any], result: RunResult) -
         result.fail("WebNovel remains unavailable without a functioning emergency check")
 
 
-def run_emergency_telegram(state: dict[str, Any], result: RunResult) -> None:
-    """The only emergency discovery dispatch; never fans out to public sources."""
-    site = next(site for site in PUBLIC_SITES if site.name == "Telegram")
+def run_emergency_checks(state: dict[str, Any], result: RunResult) -> None:
     pending = state.get("pending_notification")
     baseline = max(state["latest_seen"], pending["latest_pending_chapter"] if pending else 0)
-    try:
-        evidence = check_telegram_emergency(site, baseline)
-        if (not isinstance(evidence, ChapterReport) or evidence.source != site.name
-                or not telegram_emergency_evidence_url(evidence.url, evidence.chapter, site.url)):
-            raise ParseError("chapter_data_invalid")
-    except Exception as exc:
-        state["emergency_last_check_ok"] = False
-        logging.warning("Emergency source check failed safely: %s", diagnostic_summary(site, exc))
-        result.fail("WebNovel and emergency source are both unavailable or untrustworthy")
+    baseline_title = pending["title"] if pending else state["latest_title"]
+    if state["latest_webnovel"] == baseline and state["latest_webnovel_title"]:
+        baseline_title = state["latest_webnovel_title"]
+
+    candidates = []
+    usable = False
+    for name, site in EMERGENCY_SITES.items():
+        try:
+            if name == "Telegram":
+                reports = check_telegram_emergency_reports(site, baseline)
+                if not reports:
+                    raise ParseError("chapter_data_missing")
+            else:
+                reports = check_rentry_emergency(site, baseline, baseline_title)
+            if not isinstance(reports, list):
+                raise ParseError("chapter_data_invalid")
+            for index, evidence in enumerate(reports, 1):
+                if (not isinstance(evidence, ChapterReport) or evidence.source != name
+                        or not emergency_evidence_url(name, evidence.url, evidence.chapter)
+                        or name == "Rentry" and (index > RENTRY_EMERGENCY_LIMIT or evidence.chapter != baseline + index)):
+                    raise ParseError("chapter_data_invalid")
+            candidates.extend(reports)
+            usable = True
+        except Exception as exc:
+            logging.warning("Emergency source check failed safely: %s", diagnostic_summary(site, exc))
+    state["emergency_last_check_ok"] = usable
+    if not usable:
+        result.fail("WebNovel and both emergency sources are unavailable or untrustworthy")
         return
-    state["emergency_last_check_ok"] = True
     result.degrade("WebNovel unavailable; emergency source checked successfully")
-    logging.warning("Emergency chapter detection functioning; WebNovel remains unavailable.")
+    # A contradiction also undermines any later page reached through that link.
+    telegram_titles = {r.chapter: " ".join(r.title.split()).casefold() for r in candidates
+                       if r.source == "Telegram" and r.title}
+    for report in candidates:
+        peer_title = telegram_titles.get(report.chapter)
+        if (report.source == "Rentry" and peer_title and report.title
+                and " ".join(report.title.split()).casefold() != peer_title):
+            logging.warning("Emergency title conflict at chapter %d; rejecting evidence from %s.",
+                            report.chapter, report.source)
+            candidates = [r for r in candidates if r.source != "Rentry" or r.chapter < report.chapter]
+            break
+    if not candidates:
+        return
+    evidence = max(candidates, key=lambda r: (r.chapter, -PUBLIC_SITE_ORDER[r.source]))
     if evidence.chapter <= baseline:
         return
-    state["emergency_provenance"] = {
-        "source": site.name, "chapter": evidence.chapter, "evidence_url": evidence.url,
-    }
-    report = ChapterReport(site.name, evidence.chapter, evidence.title, site.url, evidence.strategy)
+    provenance = {"source": evidence.source, "chapter": evidence.chapter, "evidence_url": evidence.url}
+    report = ChapterReport(evidence.source, evidence.chapter, evidence.title,
+                           EMERGENCY_SITES[evidence.source].url, "emergency")
     if pending is None:
         queue_or_send(state, report, result)
     else:
         state["pending_notification"] = merge_pending(pending, state["latest_seen"], report)
+    if state["pending_notification"] is None:
+        state["emergency_provenance"] = provenance
+    else:
+        state["pending_notification"]["emergency_provenance"] = provenance
 
 
 def run_watch_webnovel(state: dict[str, Any], result: RunResult) -> None:
@@ -358,7 +391,7 @@ def run_watch_webnovel(state: dict[str, Any], result: RunResult) -> None:
             if state["webnovel_failures"] == WEBNOVEL_EMERGENCY_FAILURE_LIMIT:
                 if not was_emergency:
                     logging.warning("Emergency chapter detection active; authority remains unavailable.")
-                run_emergency_telegram(state, result)
+                run_emergency_checks(state, result)
                 return
         if emergency_active(state):
             report_persisted_webnovel_outage(state, result)

@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 
 from shadow_slave_monitor.config import MAX_CHAPTER, MIN_CHAPTER, MAX_WEBNOVEL_CYCLE, WEBNOVEL_EMERGENCY_FAILURE_LIMIT, PUBLIC_SITE_CONSECUTIVE_FAILURE_LIMIT, PUBLIC_SOURCE_PARSER_REVISION, PUBLIC_SITES, STATE_PATH, WATCHDOG_STATE_PATH
 from shadow_slave_monitor.timeutil import iso_now, parse_iso_datetime
-from shadow_slave_monitor.emergency import telegram_emergency_evidence_url
+from shadow_slave_monitor.emergency import EMERGENCY_SITES, emergency_evidence_url
 
 VALID_MODES = {"watch_webnovel", "watch_free_sites"}
 LEGACY_TIMING_FIELDS = {"last_webnovel_check", "webnovel_skip_count"}
@@ -288,6 +288,10 @@ def validate_pending(pending: Any, latest_seen: int | None) -> dict[str, Any] | 
     }
     if not migrated["sources"]:
         raise StateError("pending sources must contain at least one source")
+    if "emergency_provenance" in pending:
+        migrated["emergency_provenance"] = copy.deepcopy(pending["emergency_provenance"])
+        if pending.get("sources") != migrated["sources"]:
+            raise StateError("invalid pending emergency sources")
     return migrated
 
 def validate_emergency_state(state: dict[str, Any]) -> None:
@@ -313,32 +317,71 @@ def validate_emergency_state(state: dict[str, Any]) -> None:
             raise StateError("active emergency requires an explicit check outcome")
     elif checked is not None:
         raise StateError("inactive emergency cannot have an active check outcome")
-    provenance = state["emergency_provenance"]
-    telegram = next(site for site in PUBLIC_SITES if site.name == "Telegram")
-    if provenance is not None:
-        if (not isinstance(provenance, dict)
-                or set(provenance) != {"source", "chapter", "evidence_url"}
-                or provenance["source"] != "Telegram"
-                or type(provenance["chapter"]) is not int
-                or not telegram_emergency_evidence_url(provenance["evidence_url"], provenance["chapter"], telegram.url)):
-            raise StateError("emergency_provenance must contain canonical numbered evidence from the configured source")
-        if state["latest_seen"] is None or state["latest_webnovel"] is None:
-            raise StateError("emergency provenance requires initialized chapter history")
-        pending = state["pending_notification"]
-        known = max(state["latest_seen"], pending["latest_pending_chapter"] if pending else 0)
-        if provenance["chapter"] > known:
-            raise StateError("emergency provenance cannot exceed delivered or pending chapter history")
+    _validate_notification_provenance(state)
+
+
+def _validate_notification_provenance(state: dict[str, Any]) -> None:
     seen, official = state["latest_seen"], state["latest_webnovel"]
+    pending = state["pending_notification"]
+    historical = state["emergency_provenance"]
     if seen is not None and official is None:
         raise StateError("notified chapter history requires a confirmed authoritative baseline")
+    if historical is not None:
+        if seen is None or official is None or not isinstance(historical, dict):
+            raise StateError("emergency provenance requires initialized chapter history")
+        # Older writers could overwrite the only delivered evidence on a failed
+        # later delivery. Preserve the actual covering record and its limitation.
+        cover = historical.get("legacy_delivered_chapter")
+        record = {k: v for k, v in historical.items() if k != "legacy_delivered_chapter"}
+        source_url = _emergency_record_url(record)
+        number = record["chapter"]
+        known = pending["latest_pending_chapter"] if pending else seen
+        if number > known:
+            raise StateError("emergency evidence exceeds known chapter history")
+        if "legacy_delivered_chapter" in historical:
+            if (type(cover) is not int or not MIN_CHAPTER <= cover < number or cover > seen
+                    or record["source"] != "Telegram" or cover == seen and state["latest_url"] != source_url):
+                raise StateError("invalid historical shared emergency evidence")
+            if number == known and number > seen and pending.get("emergency_provenance") != record:
+                raise StateError("legacy covering evidence disagrees with its pending endpoint")
+        elif number > seen and record["source"] == "Telegram" and pending:
+            # Split the legacy single record only when its notification matches.
+            if number == known:
+                if ("emergency_provenance" in pending or pending["sources"] != ["Telegram"]
+                        or pending["url"] != source_url or pending["previous_seen"] != seen):
+                    raise StateError("legacy emergency pending attribution disagrees with its evidence")
+                pending["emergency_provenance"] = record
+            elif number > official:
+                raise StateError("superseded historical evidence exceeds authority")
+            if seen > official:
+                if state["latest_url"] != source_url:
+                    raise StateError("legacy emergency delivery has the wrong source URL")
+                historical["legacy_delivered_chapter"] = seen
+            elif number == known:
+                state["emergency_provenance"] = None
+        elif number > seen:
+            raise StateError("delivered evidence exceeds delivered history")
+        elif number == seen and state["latest_url"] != source_url:
+            raise StateError("delivered emergency URL disagrees with its evidence")
     if seen is not None and official is not None and seen > official:
-        if not provenance or seen > provenance["chapter"] or state["latest_url"] != telegram.url:
+        if (not historical or historical.get("legacy_delivered_chapter", historical["chapter"]) != seen
+                or state["latest_url"] != EMERGENCY_SITES[historical["source"]].url):
             raise StateError("latest_seen beyond authority requires emergency notification provenance")
-    pending = state["pending_notification"]
-    if pending and official is not None and pending["latest_pending_chapter"] > official:
-        if (not provenance or pending["latest_pending_chapter"] != provenance["chapter"]
-                or pending["sources"] != ["Telegram"] or pending["url"] != telegram.url):
-            raise StateError("pending chapter beyond authority requires emergency notification provenance")
+    if pending and "emergency_provenance" in pending:
+        record = pending["emergency_provenance"]
+        source_url = _emergency_record_url(record)
+        if (official is None or seen is None or record["chapter"] != pending["latest_pending_chapter"]
+                or pending["url"] != source_url or pending["sources"] != [record["source"]]):
+            raise StateError("pending emergency notification disagrees with its evidence")
+    elif pending and official is not None and pending["latest_pending_chapter"] > official:
+        raise StateError("pending chapter beyond authority requires emergency notification provenance")
+
+
+def _emergency_record_url(record: Any) -> str:
+    if (not isinstance(record, dict) or set(record) != {"source", "chapter", "evidence_url"}
+            or not emergency_evidence_url(record["source"], record["evidence_url"], record["chapter"])):
+        raise StateError("emergency provenance requires canonical source-specific chapter evidence")
+    return EMERGENCY_SITES[record["source"]].url
 
 
 def validate_state(data: dict[str, Any]) -> dict[str, Any]:

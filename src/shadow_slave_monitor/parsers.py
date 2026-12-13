@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import json
+from dataclasses import dataclass
 from contextvars import ContextVar
 from functools import wraps
 import re
@@ -14,10 +15,10 @@ from bs4 import BeautifulSoup, Comment
 import requests
 
 from shadow_slave_monitor.config import MAX_CHAPTER, MIN_CHAPTER, TITLE_MAX_LENGTH, WEBNOVEL_CATALOG_URL, PUBLIC_SITES, SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT, SourceConfig
-from shadow_slave_monitor.http_client import fetch_html, fetch_json, safe_exception_category
+from shadow_slave_monitor.http_client import HttpFetchError, fetch_html, fetch_json, safe_exception_category
 from shadow_slave_monitor.models import ChapterReport
-from shadow_slave_monitor.emergency import telegram_emergency_evidence_url
-from shadow_slave_monitor.diagnostics import HtmlDocument, ResponseMetadata, bounded_counters, challenge_suspected, parser_code
+from shadow_slave_monitor.emergency import RENTRY_EMERGENCY_LIMIT, telegram_emergency_evidence_url
+from shadow_slave_monitor.diagnostics import HtmlDocument, ResponseMetadata, bounded_counters, challenge_suspected, diagnostic_summary, parser_code
 
 class ParseError(RuntimeError):
     """A parser failure with a controlled, log-safe reason."""
@@ -1491,7 +1492,7 @@ def telegram_doc_candidates_from_node(node: Any, base_url: str) -> list[ChapterR
 
 
 @_with_response_diagnostics
-def check_telegram_emergency(site: SourceConfig, baseline: int) -> ChapterReport:
+def check_telegram_emergency_reports(site: SourceConfig, baseline: int) -> list[ChapterReport]:
     """Discover independently numbered evidence without authoritative title context.
 
     This intentionally does not call the ordinary, target-aware parser: its
@@ -1585,9 +1586,12 @@ def check_telegram_emergency(site: SourceConfig, baseline: int) -> ChapterReport
     if (highest - baseline > SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT
             and not set(range(baseline + 1, highest + 1)).issubset(reports)):
         raise ParseError("chapter_candidates_ambiguous")
-    report = reports[highest]
-    return ChapterReport("Telegram", report.chapter, report.title, report.url,
-                         "Telegram:emergency_numbered_evidence")
+    return [ChapterReport("Telegram", report.chapter, report.title, report.url,
+                          "Telegram:emergency_numbered_evidence") for report in reports.values()]
+
+
+def check_telegram_emergency(site: SourceConfig, baseline: int) -> ChapterReport:
+    return max(check_telegram_emergency_reports(site, baseline), key=lambda report: report.chapter)
 
 
 def parse_telegram_candidates(
@@ -1709,6 +1713,10 @@ def parse_telegram_candidates(
 
 def parse_webnovel_latest(html: str) -> ChapterReport:
     soup = BeautifulSoup(html, "html.parser")
+    if challenge_suspected(soup):
+        error = ParseError("chapter_data_missing")
+        error.challenge = True
+        raise error
     lines = [line.strip() for line in soup.get_text("\n").splitlines() if line.strip()]
 
     for index, line in enumerate(lines):
@@ -1732,10 +1740,17 @@ def parse_webnovel_latest(html: str) -> ChapterReport:
     raise ParseError("Could not find WebNovel Latest Release chapter in catalog page.")
 
 
+@_with_response_diagnostics
 def check_webnovel(source: SourceConfig) -> ChapterReport:
     logging.info("Checking WebNovel catalog Latest Release.")
-    report = parse_webnovel_latest(fetch_html(source))
-    logging.info("WebNovel reports chapter %s: %s", report.chapter, report.title or "(no title)")
+    html = _fetch_source_html(source)
+    try:
+        report = parse_webnovel_latest(html)
+    except ParseError:
+        raise
+    except Exception as exc:
+        raise ParseError("authority_parser_failure") from exc
+    logging.info("WebNovel reports chapter %s.", report.chapter)
     return report
 
 
@@ -1912,7 +1927,7 @@ def _log_public_success(site: SourceConfig, report: ChapterReport) -> None:
 
 
 def rentry_chapter_url(chapter: int) -> str:
-    """Construct one candidate from an authoritative number, never discover one."""
+    """Construct the exact URL for a bounded chapter number."""
     if chapter_validity_category(chapter) is not None:
         raise ParseError("chapter_data_invalid")
     return f"https://rentry.co/{chapter}ss"
@@ -1925,19 +1940,24 @@ class _RentryContinuityRequired(ParseError):
         super().__init__("series_identity_mismatch")
 
 
-def parse_rentry_chapter_page(
-    html: str, url: str, expected_chapter: int, expected_title: str | None,
-    *, previous_html: str | None = None, previous_chapter: int | None = None,
-    previous_title: str | None = None, _required_navigation: str | None = None,
-) -> ChapterReport | None:
-    """Verify rendered content, independently of the predictable URL.
+@dataclass(frozen=True)
+class _RentryPage:
+    chapter: int
+    title: str | None
+    explicit_identity: bool
+    navigation: frozenset[str]
 
-    An absent series label requires exact title corroboration or, only for a
-    title-less page, reciprocal continuity with a separately verified predecessor.
-    Only the observed bare-heading/navigation template can mean unpublished;
-    unfamiliar short pages and contradictory evidence remain errors.
-    """
+    def report(self, strategy: str) -> ChapterReport:
+        return ChapterReport("Rentry", self.chapter, self.title, rentry_chapter_url(self.chapter), strategy)
+
+
+def _published_rentry_page(
+    html: str, url: str, expected_chapter: int, expected_title: str | None, *, emergency: bool = False,
+) -> _RentryPage | None:
+    """Validate canonical structure, contradictions and publication before identity binding."""
     if url != rentry_chapter_url(expected_chapter):
+        raise ParseError("chapter_page_confirmation_failed")
+    if emergency and isinstance(html, HtmlDocument) and html.metadata.status != 200:
         raise ParseError("chapter_page_confirmation_failed")
     soup = BeautifulSoup(html, "html.parser")
     if challenge_suspected(soup):
@@ -1990,12 +2010,24 @@ def parse_rentry_chapter_page(
     # The document title repeats the visible heading in genuine examples. It
     # cannot establish identity, but contradictory metadata must fail closed.
     document_titles = soup.find_all("title")
-    if len(document_titles) > 1:
+    if len(document_titles) > 1 or (emergency and not document_titles):
         raise ParseError("chapter_heading_conflict")
-    if document_titles:
+    heading_text = heading.get_text(" ", strip=True)
+    if emergency:
+        heading_words = heading_text.casefold().split()
+        titles = [document_titles[0].get_text(" ", strip=True)]
+        titles.extend(meta.get("content", "") for meta in
+                      soup.select('meta[property="og:title"], meta[name="twitter:title"]'))
+        for value in titles:
+            words = value.casefold().split()
+            if words != ["rentry"] and words != heading_words:
+                raise ParseError("chapter_heading_conflict")
+        for meta in soup.select('meta[property="og:url"], meta[name="twitter:url"]'):
+            if meta.get("content") != url:
+                raise ParseError("chapter_page_confirmation_failed")
+    elif document_titles:
         document_title = document_titles[0].get_text(" ", strip=True)
-        if (document_title.casefold() != "rentry"
-                and _normalized_title(document_title) != _normalized_title(heading.get_text(" ", strip=True))):
+        if document_title.casefold() != "rentry" and _normalized_title(document_title) != _normalized_title(heading_text):
             raise ParseError("chapter_heading_conflict")
 
     adjacent_urls = {f"https://rentry.co/{expected_chapter - 1}ss",
@@ -2007,9 +2039,14 @@ def parse_rentry_chapter_page(
             continue
         if href not in adjacent_urls:
             raise ParseError("chapter_page_confirmation_failed")
+        if emergency:
+            destination = expected_chapter - 1 if href.endswith(f"/{expected_chapter - 1}ss") else expected_chapter + 1
+            label = link.get_text(" ", strip=True).casefold()
+            if (any(value != str(destination) for value in re.findall(r"[0-9]+", label))
+                    or destination < expected_chapter and re.search(r"\bnext\b", label)
+                    or destination > expected_chapter and re.search(r"\bprev(?:ious)?\b", label)):
+                raise ParseError("chapter_page_confirmation_failed")
         navigation.add(href)
-    if _required_navigation is not None and _required_navigation not in navigation:
-        raise ParseError("chapter_page_confirmation_failed")
     # Destinations can support continuity, but labels never prove publication.
     # Remove navigation before counting meaningful, visible prose.
     for link in list(article.find_all("a")):
@@ -2057,28 +2094,48 @@ def parse_rentry_chapter_page(
         if (heading.name != "h2" or heading.parent.name != "div"
                 or heading.parent.parent is not article):
             raise ParseError("series_identity_mismatch")
-        if title:
-            if not _normalized_title(expected_title) or _normalized_title(title) != _normalized_title(expected_title):
+        if not title and (not template_shape or navigation != adjacent_urls):
+            raise ParseError("series_identity_mismatch")
+    return _RentryPage(expected_chapter, title, identity, frozenset(navigation))
+
+
+def parse_rentry_chapter_page(
+    html: str, url: str, expected_chapter: int, expected_title: str | None,
+    *, previous_html: str | None = None, previous_chapter: int | None = None,
+    previous_title: str | None = None, _required_navigation: str | None = None,
+) -> ChapterReport | None:
+    """Ordinary verification always uses the authoritative target."""
+    page = _published_rentry_page(html, url, expected_chapter, expected_title)
+    if page is None:
+        return None
+    if _required_navigation is not None and _required_navigation not in page.navigation:
+        raise ParseError("chapter_page_confirmation_failed")
+    if not page.explicit_identity:
+        if page.title:
+            if _normalized_title(page.title) != _normalized_title(expected_title):
                 raise ParseError("series_identity_mismatch")
         else:
-            if not template_shape or navigation != adjacent_urls:
-                raise ParseError("series_identity_mismatch")
             if previous_html is None:
                 raise _RentryContinuityRequired()
             if (chapter_validity_category(previous_chapter) is not None
-                    or previous_chapter != expected_chapter - 1
-                    or not _normalized_title(previous_title)):
+                    or previous_chapter != expected_chapter - 1 or not _normalized_title(previous_title)):
                 raise ParseError("series_identity_mismatch")
-            # No recursive continuity: this anchor must have its own matching
-            # stored title and all existing publication safeguards.
             previous = parse_rentry_chapter_page(
                 previous_html, rentry_chapter_url(previous_chapter), previous_chapter,
                 previous_title, _required_navigation=url,
             )
-            if (previous is None or not previous.title
-                    or _normalized_title(previous.title) != _normalized_title(previous_title)):
+            if previous is None or _normalized_title(previous.title) != _normalized_title(previous_title):
                 raise ParseError("series_identity_mismatch")
-    return ChapterReport("Rentry", expected_chapter, title, url, "Rentry:verified_target")
+    return page.report("Rentry:verified_target")
+
+
+def _rentry_candidate_html(site: SourceConfig, url: str) -> str | None:
+    try:
+        return _fetch_source_html(site, url, allow_redirects=False)
+    except requests.HTTPError as exc:
+        if exc.response is not None and exc.response.status_code == 404 and exc.response.url == url:
+            return None
+        raise
 
 
 def check_rentry(
@@ -2089,13 +2146,9 @@ def check_rentry(
     if expected_chapter is None:
         return None
     url = rentry_chapter_url(expected_chapter)
-    try:
-        html = _fetch_source_html(site, url, allow_redirects=False)
-    except requests.HTTPError as exc:
-        # Only an actual 404 at this exact candidate is normal publication lag.
-        if exc.response is not None and exc.response.status_code == 404 and exc.response.url == url:
-            return None
-        raise
+    html = _rentry_candidate_html(site, url)
+    if html is None:
+        return None
     try:
         return parse_rentry_chapter_page(html, url, expected_chapter, expected_title)
     except _RentryContinuityRequired:
@@ -2110,6 +2163,50 @@ def check_rentry(
         html, url, expected_chapter, expected_title, previous_html=previous_html,
         previous_chapter=previous_chapter, previous_title=previous_title,
     )
+
+
+@_with_response_diagnostics
+def check_rentry_emergency(
+    site: SourceConfig, baseline: int, baseline_title: str | None,
+) -> list[ChapterReport]:
+    """Return a verified prefix of at most four adjacent chapters from one anchor."""
+    if site.name != "Rentry" or not site.enabled or chapter_validity_category(baseline) is not None:
+        raise ParseError("chapter_data_invalid")
+    if baseline == MAX_CHAPTER:
+        raise ParseError("chapter_data_invalid")
+    verified = []
+    previous = None
+    for number in range(baseline + 1, min(baseline + RENTRY_EMERGENCY_LIMIT, MAX_CHAPTER) + 1):
+        url = rentry_chapter_url(number)
+        try:
+            html = _rentry_candidate_html(site, url)
+            if html is None:
+                break
+            page = _published_rentry_page(html, url, number, None, emergency=True)
+            if page is None:
+                break
+            if not page.explicit_identity:
+                prior_url = rentry_chapter_url(number - 1)
+                if prior_url not in page.navigation:
+                    raise ParseError("series_identity_mismatch")
+                if previous is None:
+                    # Only the first unlabelled page can need an additional GET.
+                    # An exact 404 here is an unverifiable anchor, not a clean candidate miss.
+                    prior_html = _fetch_source_html(site, prior_url, allow_redirects=False)
+                    previous = _published_rentry_page(prior_html, prior_url, baseline, baseline_title, emergency=True)
+                    if previous is None or not (previous.explicit_identity or
+                            previous.title and _normalized_title(previous.title) == _normalized_title(baseline_title)):
+                        raise ParseError("series_identity_mismatch")
+                if url not in previous.navigation:
+                    raise ParseError("series_identity_mismatch")
+        except (ParseError, requests.RequestException, HttpFetchError) as exc:
+            if not verified:
+                raise
+            logging.warning("Emergency scan stopped at chapter %d. %s", number, diagnostic_summary(site, exc))
+            break
+        verified.append(page.report("Rentry:emergency_verified"))
+        previous = page
+    return verified
 
 
 @_with_response_diagnostics

@@ -2,10 +2,10 @@
 
 Rentry is **enabled** and remains last in source priority order. Its configured general
 notification URL is `https://rentry.co/`, with allowed host `rentry.co`.
-WebNovel remains authoritative: only a confirmed integer target in the existing
+During ordinary monitoring, only a WebNovel-confirmed integer target in the existing
 chapter range produces a request to `https://rentry.co/{N}ss`. Missing target
 context, including first setup, makes no request. Navigation links are inspected
-as structural evidence only; they are never followed or used to discover targets.
+as structural evidence. All requests use locally constructed chapter URLs.
 
 ## Read-only live observations
 
@@ -53,8 +53,9 @@ explicit identity route. In its absence, the page must have the observed
 `article > div > h2` chapter-heading structure, a nonempty chapter title, and an
 independent authoritative expected title matching after whitespace and case
 normalization only. A bare number, URL suffix, HTTP 200, story character names,
-or body length cannot establish novel identity. Missing expected title or
-title-less populated pages without an explicit label remain errors.
+or body length cannot establish novel identity. For an unlabelled, title-less page, ordinary verification requires the observed
+template, both adjacent links and a separately fetched, published predecessor
+with the matching stored title and a reciprocal forward link.
 
 Body validation retains at least 800 characters, 150 words, three distinct
 paragraphs, 40 distinct words, and 65% alphabetic content. It considers visible
@@ -90,13 +91,40 @@ failure isolation, suppression, retry, and recovery handling. The read-only
 diagnostic uses `TARGET_NOT_AVAILABLE` for either unavailable outcome and
 `TARGET_CONTEXT_MISSING` when no confirmed target exists.
 
-## Integration, tests, and limits
+## Emergency discovery
 
-The existing HTTPS/host/path validation, no-redirect policy, response limits,
-timeouts, and retries remain in force. The example 3500 is never requested in
-production unless WebNovel confirms that exact target. Other public parsers,
-source order and enablement, cadence, watchdog, failure revision, state schema,
-state writer, and workflow configuration remain unchanged.
+After four failed scheduled authority cycles the separate emergency checker
+starts at the greater of the delivered and pending numbers plus one. A scan
+requests up to four consecutive candidate pages and at most one baseline page.
+Each page uses the existing no-redirect client and retry policy, for at most
+five page fetches and fifteen HTTP attempts. There is no additional polling
+schedule. An exact candidate 404 or recognized placeholder ends the scan cleanly.
+A missing predecessor, access error, conflicting evidence or unfamiliar page
+ends it with a diagnostic. Both outcomes preserve already verified chapters.
+
+The checker first applies the same publication, canonical URL, heading, title,
+body-quality and authentication checks used for ordinary targets. Supplied
+chapter title and URL metadata must be consistent. A published page with an
+explicit series label establishes its own identity. An unlabelled candidate
+requires a canonical backward link and a verified predecessor with a canonical
+forward link. For the first such candidate the monitor can fetch the baseline
+and independently verify its series label or compare its visible title to
+trusted stored context for that exact chapter. A stored authoritative title
+takes precedence when it covers the baseline. A candidate's own title cannot
+provide that context.
+
+Later pages in the same scan can reuse the preceding verified page and its
+validated links. A title-less published page can participate in that anchored
+chain. At the start of a later scan a title-less baseline without explicit
+series identity cannot by itself establish a new chain. The checker waits for
+independent evidence. The monitor never jumps over a gap. The historical page
+observations above informed these rules. Automated fixtures use invented prose.
+
+## Ordinary monitoring integration
+
+The example 3500 is eligible in ordinary monitoring only for that confirmed
+target. The emergency checker can reach it only through its bounded sequential
+scan. Existing HTTPS validation, response limits, timeouts and retries apply.
 
 Verified reports use ordinary source aggregation and notification deduplication.
 Notification titles, body structure, general source URLs, source ordering,

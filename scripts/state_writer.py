@@ -215,6 +215,10 @@ def monitor_artifact_superseded(current: dict[str, Any], artifact: dict[str, Any
                          ("emergency_last_check_ok", None), ("emergency_provenance", None)):
         if current.get(key, default) != artifact.get(key, default):
             return False
+    current_pending = current.get("pending_notification") or {}
+    artifact_pending = artifact.get("pending_notification") or {}
+    if current_pending.get("emergency_provenance") != artifact_pending.get("emergency_provenance"):
+        return False
     cur_seen = current.get("latest_seen") or 0
     art_seen = artifact.get("latest_seen") or 0
     cur_web = current.get("latest_webnovel") or 0
