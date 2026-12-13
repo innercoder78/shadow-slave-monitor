@@ -371,18 +371,14 @@ def run_emergency_checks(state: dict[str, Any], result: RunResult) -> None:
             provenance["checkpoint"] = peer.checkpoint
             break
     first = first_new_chapter(state["latest_seen"], evidence.chapter)
-    # A grouped post may also cover another chapter, even on a later pending advance.
-    other_chapter_urls = {r.url for r in candidates if r.chapter != first}
     link = next((ReadingLink(r.source, r.chapter, r.url) for r in candidates
-                 if r.source == evidence.source and r.chapter == first and r.url not in other_chapter_urls), None)
+                 if r.source == evidence.source and r.chapter == first), None)
     report = ChapterReport(evidence.source, evidence.chapter, evidence.title,
                            EMERGENCY_SITES[evidence.source].url, "emergency", reading_link=link)
     if pending is None:
         queue_or_send(state, report, result)
     else:
-        state["pending_notification"] = merge_pending(
-            pending, state["latest_seen"], report, other_chapter_urls=other_chapter_urls,
-        )
+        state["pending_notification"] = merge_pending(pending, state["latest_seen"], report)
     if state["pending_notification"] is None:
         state["emergency_provenance"] = provenance
     else:
@@ -450,42 +446,53 @@ def run_watch_webnovel(state: dict[str, Any], result: RunResult) -> None:
         logging.info("WebNovel is ahead; now watching public sites for chapter %s.", official.chapter)
 
 def ordinary_reading_link(state: dict[str, Any], latest: ChapterReport, reports: list[ChapterReport],
-                          original_target: int, original_title: str | None) -> ReadingLink | None:
-    """Optionally check the first page once, after the notification endpoint is accepted."""
+                          original_target: int, original_title: str | None) -> tuple[ReadingLink | None, bool]:
+    """Return the optional link and whether explicit title conflicts forbid reuse."""
     first = first_new_chapter(state["latest_seen"], latest.chapter)
     displayed = latest.source.split(", ")
-    if first is None or first == latest.chapter or "Rentry" not in displayed:
-        return None
+    if first is None or first == latest.chapter:
+        return None, False
     pending = state.get("pending_notification")
+    expected_title = original_title if original_target == first else None
+    titles = [r.title for r in reports if r.chapter == first]
+    titles.append(expected_title)
+    if pending and pending["latest_pending_chapter"] == first:
+        titles.append(pending["title"])
+    peer_titles = {" ".join(title.casefold().split()) for title in titles if title}
+    if len(peer_titles) > 1:
+        return None, True
+    if "Rentry" not in displayed:
+        return None, False
     if pending:
         if (first != pending["first_pending_chapter"] or state["latest_seen"] != pending["previous_seen"]
                 or latest.chapter <= pending["latest_pending_chapter"]):
-            return None
+            return None, False
         retained = pending_reading_link(pending)
-        if retained and retained.matches(first, displayed):
-            return retained
-    # Never use the later endpoint title to corroborate the first page.
-    expected_title = original_title if original_target == first else None
+        if retained and retained.matches(first, displayed) and (not peer_titles or retained.source != "Rentry"):
+            return retained, False
     site = next((s for s in PUBLIC_SITES if s.enabled and s.name == "Rentry"), None)
     if site is None:
-        return None
+        return None, False
     try:
-        peer_titles = {" ".join(r.title.casefold().split()) for r in reports if r.chapter == first and r.title}
         report = next((r for r in reports if r.source == site.name and r.chapter == first), None)
         if report is None:
             report = check_rentry(site, first, expected_title)
         if report is None or report.source != site.name or report.chapter != first:
-            return None
+            return None, False
         if report.title:
             peer_titles.add(" ".join(report.title.casefold().split()))
-        if expected_title:
-            peer_titles.add(" ".join(expected_title.casefold().split()))
+        if len(peer_titles) > 1:
+            return None, True
         link = ReadingLink(report.source, report.chapter, report.url)
-        if len(peer_titles) <= 1 and link.matches(first, [site.name]):
-            return link
+        if link.matches(first, [site.name]):
+            return link, False
+    except ParseError as exc:
+        if exc.reason == "chapter_heading_conflict":
+            return None, True
+        logging.info("Optional first-chapter link unavailable: %s", exc.reason)
     except Exception as exc:
         logging.info("Optional first-chapter link unavailable: %s", type(exc).__name__)
-    return None
+    return None, False
 
 
 def run_watch_free_sites(state: dict[str, Any], result: RunResult) -> None:
@@ -535,13 +542,16 @@ def run_watch_free_sites(state: dict[str, Any], result: RunResult) -> None:
         # not to the title-less public page. Keep the parser report unmodified.
         logging.info("Using WebNovel-confirmed title for verified chapter %s.", target)
         exact = ChapterReport(exact.source, exact.chapter, state["target_title"], exact.url, exact.strategy)
-    link = ordinary_reading_link(state, exact, reports, original_target, original_title)
+    link, conflicting_titles = ordinary_reading_link(state, exact, reports, original_target, original_title)
     if link:
         exact = replace(exact, reading_link=link)
     if state.get("pending_notification") is None:
         queue_or_send(state, exact, result)
     else:
-        state["pending_notification"] = merge_pending(state.get("pending_notification"), parse_int(state.get("latest_seen")), exact)
+        state["pending_notification"] = merge_pending(
+            state["pending_notification"], parse_int(state.get("latest_seen")), exact,
+            conflicting_first_titles=conflicting_titles,
+        )
         try_deliver_pending(state, result)
 
 def main() -> None:

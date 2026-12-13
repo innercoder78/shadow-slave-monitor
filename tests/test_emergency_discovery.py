@@ -374,10 +374,16 @@ class TwoSourceDeliveryTests(unittest.TestCase):
         self.telegram = message(3226, "First", link=False)
         self.send.side_effect = NotificationDeliveryError("http_error", 503)
         self.cycle()
-        first = self.state["pending_notification"]["first_chapter_link"]
-        self.assertEqual(first["url"], "https://t.me/shadow_slave_fastes/3226")
+        pending = self.state["pending_notification"]
+        self.assertNotIn("first_chapter_link", pending)
+        first = {"source": "Telegram", "chapter": 3226, "url": "https://t.me/shadow_slave_fastes/3226"}
+        self.assertEqual(pending["emergency_provenance"]["evidence_url"], first["url"])
+        self.assertTrue(notification_body(*self.send.call_args.args[1:]).endswith(f"Telegram [{SOURCE.url}]"))
+        for variant in (first["url"], first["url"].replace("t.me/", "t.me/s/"), first["url"] + "?single"):
+            pending["first_chapter_link"] = {**first, "url": variant}
+            self.assertNotIn("first_chapter_link", validate_state(self.state)["pending_notification"])
         self.telegram = message(3227, "Second", link=False).replace(
-            "https://t.me/shadow_slave_fastes/3227", first["url"]
+            "https://t.me/shadow_slave_fastes/3227", first["url"] + "?single"
         )
         self.cycle()
         self.assertNotIn("first_chapter_link", self.state["pending_notification"])

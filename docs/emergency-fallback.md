@@ -77,8 +77,10 @@ operation as functioning.
 Only WebNovel updates `latest_webnovel`. Successful delivery updates
 `latest_seen`. Emergency messages use the winning source's accepted evidence for the first
 new chapter when the scan identified an exact destination. A tied endpoint
-keeps Telegram attribution. If the winner has no exact first-chapter evidence,
-or one post covers multiple chapters, the message uses its general URL. Link
+keeps Telegram attribution. A Telegram reading link requires a verified Telegra.ph URL numbered for
+the first new chapter. Channel posts, including single-document and grouped
+posts, support discovery and attribution. Post-only evidence gives readers
+the configured general channel URL, including on retry. Link
 selection runs after conflict rejection and adds no requests to either check.
 The latest chapter's evidence URL stays in endpoint provenance.
 A failed send stores the evidence inside `pending_notification.emergency_provenance`.
@@ -88,8 +90,7 @@ promotes that evidence to top-level `emergency_provenance`. An ordinary
 authoritative target can supersede a pending emergency endpoint after recovery.
 The ordinary replacement has its own attribution. The optional pending
 `first_chapter_link` stores the reading destination separately. A retry can reuse
-it while the chapter and displayed source still match. A later endpoint that
-uses the same post for a different chapter makes that post ambiguous.
+it while the chapter and displayed source still match.
 
 When the accepted Rentry chain reaches the selected chapter, its versioned
 checkpoint accompanies that endpoint. On a tie, Telegram supplies the single

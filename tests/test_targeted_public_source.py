@@ -722,6 +722,38 @@ class TargetMonitorTests(unittest.TestCase):
         self.assertEqual(state["latest_seen"], 3226)
         self.assertTrue(notification_body(*send.call_args.args[1:]).endswith(f"Rentry [{CONFIG.url}]"))
 
+    def test_pending_first_link_rechecks_fresh_titles_before_merge(self):
+        second = ChapterReport(CONFIG.name, 3270, "Second", parsers.rentry_chapter_url(3270))
+        third = ChapterReport(CONFIG.name, 3271, "Third", parsers.rentry_chapter_url(3271))
+        peer = ChapterReport(OTHER.name, 3269, "Different title", OTHER.url)
+        other_peer = ChapterReport("Telegram", 3269, "First", "")
+        for peers, pages, keep in [
+            ([], [], True),
+            ([peer], [requests.Timeout()], True),
+            ([peer], [page(3269, "First", "Shadow Slave")], False),
+            ([peer, other_peer], [], False),
+        ]:
+            with self.subTest(peers=peers, keep=keep):
+                state = watching_state()
+                state.update(latest_seen=3268, target_chapter=3270, latest_webnovel=3270)
+                with patch.object(monitor, "check_public_sites", side_effect=[[second], [third, *peers]]), patch.object(
+                    parsers, "fetch_html", side_effect=[page(3269, "First", "Shadow Slave"), *pages]
+                ) as fetch, patch.object(monitor, "send_new_chapter", side_effect=NotificationDeliveryError("http_error", 503)):
+                    monitor.run_watch_free_sites(state, RunResult())
+                    state = validate_state(json.loads(json.dumps(state)))
+                    state.update(target_chapter=3271, latest_webnovel=3271)
+                    with patch.object(monitor, "pending_due", return_value=False):
+                        monitor.run_watch_free_sites(state, RunResult())
+                self.assertEqual(fetch.call_count, 1 + len(pages))
+                state = validate_state(json.loads(json.dumps(state)))
+                self.assertEqual("first_chapter_link" in state["pending_notification"], keep)
+                with patch.object(monitor, "pending_due", return_value=True), patch.object(monitor, "send_new_chapter") as send:
+                    monitor.try_deliver_pending(state, RunResult())
+                    monitor.try_deliver_pending(state, RunResult())
+                send.assert_called_once()
+                url = parsers.rentry_chapter_url(3269) if keep else CONFIG.url
+                self.assertTrue(notification_body(*send.call_args.args[1:]).endswith(f"Rentry [{url}]"))
+
     def test_first_link_survives_reload_advancement_and_exactly_one_delivery(self):
         state = watching_state()
         state.update(latest_seen=3268, target_chapter=3270, latest_webnovel=3270, target_title="Second")

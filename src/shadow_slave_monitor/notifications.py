@@ -193,10 +193,6 @@ def pending_reading_link(pending: dict[str, Any]) -> ReadingLink | None:
         record = pending.get("emergency_provenance")
         if record:
             link = ReadingLink(record["source"], record["chapter"], record["evidence_url"])
-            # Old post-only provenance does not record whether several numbered
-            # documents shared that post. Only recover a chapter-numbered page.
-            if link.url.startswith("https://t.me/"):
-                return None
             return link if link.matches(first, sources) else None
         if "Rentry" in sources:
             return ReadingLink("Rentry", first, rentry_chapter_url(first))
@@ -227,7 +223,7 @@ def update_pending_after_failure(pending: dict[str, Any], err: NotificationDeliv
 def merge_pending(
     pending: dict[str, Any] | None, previous_seen: int | None, latest: ChapterReport,
     err: NotificationDeliveryError | NotificationConfigError | None = None, *,
-    other_chapter_urls: set[str] | frozenset[str] = frozenset(),
+    conflicting_first_titles: bool = False,
 ) -> dict[str, Any]:
     if pending is None:
         return pending_from_report(previous_seen, latest, err)
@@ -245,9 +241,9 @@ def merge_pending(
         pending["sources"] = source_names(f"{existing},{latest.source}")
     first = first_new_chapter(previous_seen, latest.chapter)
     pending.pop("first_chapter_link", None)
-    if previous_seen == pending["previous_seen"] and first == pending["first_pending_chapter"]:
+    if not conflicting_first_titles and previous_seen == pending["previous_seen"] and first == pending["first_pending_chapter"]:
         for link in (original_link, reading_link_for_report(previous_seen, latest)):
-            if link and link.url not in other_chapter_urls and link.matches(first, pending["sources"]):
+            if link and link.matches(first, pending["sources"]):
                 pending["first_chapter_link"] = asdict(link)
                 break
     return pending

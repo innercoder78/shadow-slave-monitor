@@ -149,7 +149,13 @@ when it belongs to that exact number. The verifier checks other available
 titles for contradictions and does not follow navigation. The limit is one
 page and three HTTP attempts under the existing transport retry policy.
 
-A verification failure leaves delivery available with the general URL. A
+Before carrying a pending reading link forward, the monitor compares titles
+available for the first chapter. Conflicting titles remove the link, including
+on reload and retry. With one fresh title, the same bounded page check can
+resolve agreement. Missing evidence or a temporary verification failure keeps a
+previously verified destination eligible for its displayed source.
+
+Without a verified link, delivery uses the general URL. A
 pending retry reuses its stored evidence without fetching pages. When a later
 release extends the range, the original start and retry time stay in place.
 Older pending records still load. An ambiguous range or a change to a source

@@ -29,7 +29,8 @@ class ReadingLink:
 
     def matches(self, first: int | None, sources: list[str]) -> bool:
         return (self.chapter == first and self.source in sources
-                and emergency_evidence_url(self.source, self.url, self.chapter))
+                and emergency_evidence_url(self.source, self.url, self.chapter)
+                and (self.source != "Telegram" or self.url.startswith(("https://telegra.ph/", "https://www.telegra.ph/"))))
 
     @classmethod
     def from_record(cls, record: object, first: int | None, sources: list[str]) -> ReadingLink | None:

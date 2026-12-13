@@ -381,9 +381,6 @@ def _validate_notification_provenance(state: dict[str, Any]) -> None:
         if (official is None or seen is None or record["chapter"] != pending["latest_pending_chapter"]
                 or pending["url"] != source_url or pending["sources"] != [record["source"]]):
             raise StateError("pending emergency notification disagrees with its evidence")
-        link = pending.get("first_chapter_link")
-        if link and link["chapter"] != record["chapter"] and link["url"] == record["evidence_url"]:
-            pending.pop("first_chapter_link")
     elif pending and official is not None and pending["latest_pending_chapter"] > official:
         raise StateError("pending chapter beyond authority requires emergency notification provenance")
 
