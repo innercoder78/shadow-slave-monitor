@@ -503,9 +503,15 @@ def diagnose_public_release() -> dict:
             document = (http_client.fetch_html(site) if url is None else
                         http_client.fetch_html(site, url, allow_redirects=False))
             transport.http_status = _status(document.metadata.status)
-            transport.http_completed = True
-            transport.category, transport.classification = "HTTP_ACCESSIBLE", "retrieval_completed"
-            challenge = challenge_suspected(BeautifulSoup(document, "html.parser"))
+            # A returned document can still be a partial response or a 3xx
+            # without a usable Location. Neither supplies chapter evidence.
+            if transport.http_status != 200:
+                transport.category, transport.classification = "HTTP_POLICY_ERROR", "unexpected_http_status"
+                document = None
+            else:
+                transport.http_completed = True
+                transport.category, transport.classification = "HTTP_ACCESSIBLE", "retrieval_completed"
+                challenge = challenge_suspected(BeautifulSoup(document, "html.parser"))
         except (requests.RequestException, HttpFetchError) as exc:
             _failure(transport, site, exc)
             if isinstance(exc, requests.HTTPError) and exc.response is not None:
@@ -528,16 +534,11 @@ def diagnose_public_release() -> dict:
             result["detail_transport"] = detail
             if page is None or detail["challenge_indicators"]:
                 confirmation = "transport_failure" if page is None else "challenge"
-            elif not evidence.declared_url_matches(BeautifulSoup(page, "html.parser"), site, candidate.url):
-                confirmation = "rejected"
+            elif evidence.confirm_detail(page, site, candidate):
+                confirmation = "confirmed"
+                result["validated_chapter"] = candidate.chapter
             else:
-                try:
-                    parsers._confirm_novel_buddy_chapter_page(page, candidate.chapter, candidate.title)
-                except parsers.ParseError:
-                    confirmation = "rejected"
-                else:
-                    confirmation = "confirmed"
-                    result["validated_chapter"] = candidate.chapter
+                confirmation = "rejected"
             result["detail_confirmation"] = confirmation
             result["outcome"] = "validated" if confirmation == "confirmed" else "detail_" + confirmation
     return outcome

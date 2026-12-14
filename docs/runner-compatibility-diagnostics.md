@@ -294,9 +294,13 @@ For the contextual local run, set `DIAGNOSTIC_HISTORICAL_CHAPTER`,
 `DIAGNOSTIC_HISTORICAL_TITLE`, `DIAGNOSTIC_TARGET_CHAPTER` and
 `DIAGNOSTIC_TARGET_TITLE` using the same pairing rules.
 
-Read the listing transport fields first. An incomplete response leaves DOM
-evidence unavailable. A challenge marker can explain an interstitial; absence
-of a marker cannot rule out every access problem. For a retrieved listing:
+Read the listing transport fields first. Only HTTP 200 documents can supply
+listing or detail evidence. If the transport returns a document with another
+status, including an unresolved 3xx, the diagnostic reports `HTTP_POLICY_ERROR`
+and `unexpected_http_status`. It preserves the observed status, leaves
+`http_completed` false and skips HTML inspection. A detail failure preserves
+the listing results. A challenge marker can explain an interstitial, though
+its absence cannot rule out every access problem.
 
 - Link counts use the production Newest-section anchor selection (up to 12
   distinct anchors). When the marker is absent the numbered parser searches
@@ -309,11 +313,21 @@ of a marker cannot rule out every access problem. For a retrieved listing:
   title-only first entry can yield `insufficient_context`. With a supplied
   target, a missing or contradictory predecessor prevents verification. A
   numbered release outside the supplied pair is reported separately.
+- After candidate selection, the diagnostic checks the entire Newest section
+  or, if absent, the document. It compares visible labels and destinations
+  independently, including links the parser discarded. A conflicting number,
+  title or canonical URL for the candidate or its required predecessor blocks
+  validation before any detail request. Equivalent links and distinct
+  consecutive chapters can coexist.
 - A title-only target accepted by the listing parser requires one exact
   canonical detail lookup with redirects disabled and the existing retry
   bounds. Its transport and heading confirmation are separate from listing
   success. Only the final `validated_chapter` represents completed evidence.
-  An absent canonical declaration supplies no independent identity evidence.
+  A visible H1 must contain the complete series and chapter title. Hidden
+  ancestors or text cannot supply confirmation. Conflicting headings or URL
+  declarations prevent validation. These checks use the HTML and explicit
+  hiding attributes and inline styles. They do not render external CSS or
+  run scripts. An absent canonical declaration supplies no identity evidence.
 - Expected source failures appear in the JSON and workflow summary. Invalid
   setup and unexpected internal errors exit nonzero. Results do not establish
   freshness, trigger delivery, or update monitor state.

@@ -9,6 +9,10 @@ from bs4 import BeautifulSoup, Comment
 
 from shadow_slave_monitor import parsers
 from shadow_slave_monitor.config import SourceConfig
+from shadow_slave_monitor.models import ChapterReport
+
+_NEWEST = r"^\s*Newest\s*$"
+_RELEASE_LABEL = re.compile(r"^(?:Chapter(?=\b|\d)|Ch\.)", re.I)
 
 
 @dataclass(frozen=True)
@@ -41,7 +45,7 @@ class Context:
 
 
 def _links(soup, site):
-    present, anchors = parsers._semantic_section_anchors(soup, r"^\s*Newest\s*$")
+    present, anchors = parsers._semantic_section_anchors(soup, _NEWEST)
     if not present:
         anchors = soup.find_all("a", href=True)
     counts = dict(numbered_links=0, title_only_links=0, visible_release_labels=0,
@@ -49,7 +53,7 @@ def _links(soup, site):
                   normalized_timestamps=0)
     for anchor in anchors:
         label = parsers._inactive_text(anchor)
-        release = bool(re.match(r"^(?:Chapter(?=\b|\d)|Ch\.)", label, re.I))
+        release = bool(_RELEASE_LABEL.match(label))
         counts["visible_release_labels"] += release
         counts["normalized_timestamps"] += bool(release and parsers._NOVEL_BUDDY_TIME.search(label))
         numbered = parsers._listing_chapter_link(anchor["href"], site.url, site.allowed_hosts,
@@ -91,6 +95,87 @@ def declared_url_matches(soup, site, expected_url):
         for value in declarations)
 
 
+def _release_error(anchors, site, report: ChapterReport, trusted_title: str | None) -> str | None:
+    """Check both sides of each link, even when they disagree and parsing fails."""
+    expected_url = report.url.rstrip("/").casefold()
+    slug = re.sub(r"^chapter-(?:[0-9]+-)?", "", expected_url.rsplit("/", 1)[1])
+    title = parsers._normalized_title(trusted_title or report.title)
+    for anchor in anchors:
+        href = anchor["href"]
+        link = parsers._listing_chapter_link(
+            href, site.url, site.allowed_hosts,
+            r"/shadow-slave/chapter-(?:[0-9]{1,5}-)?(?P<slug>[a-z0-9]+(?:-[a-z0-9]+)*)/?",
+        )
+        same_url = link and link[0].rstrip("/").casefold() == expected_url
+        if not parsers._inactive_visible(anchor):
+            if same_url:
+                return "release_label_unverified"
+            continue
+        label = parsers._inactive_text(anchor)
+        text = parsers._NOVEL_BUDDY_TIME.sub("", label)
+        numbered = parsers.parse_novel_buddy_chapter_text(text) or parsers.parse_chapter_text(text)
+        label_title = numbered[1] if numbered else parsers._title_only_label(text)
+        if not same_url:
+            if (parsers.parse_chapter_from_href(href) == report.chapter
+                    or (link and link[1]["slug"].casefold() == slug)
+                    or (numbered and numbered[0] == report.chapter)
+                    or (label_title and parsers._title_slug(label_title) == slug)):
+                return "conflicting_release_urls"
+            continue
+        if (label.split() != anchor.get_text(" ", strip=True).split()
+                or (label and not _RELEASE_LABEL.match(label))
+                or not (parsers.novel_buddy_candidate_from_anchor(anchor, site.url)
+                        or parsers._novel_buddy_title_candidate(anchor, site.url))):
+            return "release_label_unverified"
+        if label_title:
+            normalized = parsers._normalized_title(label_title)
+            if title and title != normalized:
+                return "release_label_unverified"
+            title = normalized
+    return None
+
+
+def confirm_detail(page: str, site: SourceConfig, candidate: ChapterReport) -> bool:
+    soup = BeautifulSoup(page, "html.parser")
+    if not declared_url_matches(soup, site, candidate.url):
+        return False
+    try:
+        parsers._confirm_novel_buddy_chapter_page(page, candidate.chapter, candidate.title)
+    except parsers.ParseError:
+        return False
+
+    # The production check reads raw H1 text. Mark extra hiding cues on this
+    # diagnostic DOM so the visibility helpers also exclude nested text.
+    for tag in soup.select("[aria-hidden], [style]"):
+        if (tag.get("aria-hidden", "").strip().casefold() == "true"
+                or re.search(r"(?:^|;)\s*(?:opacity\s*:\s*0(?:\.0+)?%?|visibility\s*:\s*collapse)"
+                             r"\s*(?:!important\s*)?(?:;|$)", tag.get("style", ""), re.I)):
+            tag["hidden"] = ""
+    expected = parsers._normalized_title(candidate.title)
+    confirmed = False
+    for heading in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6"]):
+        if not parsers._inactive_visible(heading):
+            continue
+        text = " ".join(parsers._inactive_text(heading).split())
+        if heading.name != "h1":
+            if not (_RELEASE_LABEL.match(text) or parsers.parse_chapter_text(text)
+                    or re.search(r"[-–—]\s*Chapter\b", text, re.I)):
+                continue
+            label = re.sub(r"^Shadow Slave\s*-\s*", "", text, flags=re.I)
+            numbered = parsers.parse_novel_buddy_chapter_text(label)
+            if numbered and numbered[0] != candidate.chapter:
+                return False
+            title = numbered[1] if numbered else parsers._title_only_label(label)
+            if not (numbered or title) or (title and parsers._normalized_title(title) != expected):
+                return False
+            continue
+        match = re.fullmatch(r"Shadow Slave\s*-\s*Chapter\s+(.+)", text, re.I)
+        if not match or parsers._normalized_title(match[1]) != expected:
+            return False
+        confirmed = True
+    return confirmed
+
+
 def evaluate(soup: BeautifulSoup, site: SourceConfig, context: Context):
     present, anchors, counts = _links(soup, site)
     first_title = parsers._novel_buddy_title_candidate(anchors[0], site.url) if present and anchors else None
@@ -115,15 +200,6 @@ def evaluate(soup: BeautifulSoup, site: SourceConfig, context: Context):
     if not best:
         result["outcome"] = "insufficient_context" if result["missing_verification_context"] else "parser_rejected"
         return result, None
-    if not present:
-        # The production fallback chooses the maximum numbered candidate. Two
-        # incompatible links for that same number cannot identify one release.
-        peers = [report for anchor in anchors
-                 if (report := parsers.novel_buddy_candidate_from_anchor(anchor, site.url))
-                 and report.chapter == best.chapter]
-        if len({report.url.rstrip("/").casefold() for report in peers}) > 1:
-            result["outcome"] = "conflicting_release_urls"
-            return result, None
     if context.historical and best.chapter not in {context.historical, context.target}:
         result["outcome"] = "chapter_outside_supplied_context"
         return result, None
@@ -132,21 +208,24 @@ def evaluate(soup: BeautifulSoup, site: SourceConfig, context: Context):
             or not declared_url_matches(soup, site, site.url)):
         result["outcome"] = "listing_identity_unverified"
         return result, None
-    # Validate visible evidence for each anchor used for acceptance. Hidden
-    # corroboration or an unrelated label on a numbered URL is insufficient.
-    used = anchors[:2] if result["predecessor"] == "verified" else [
-        anchor for anchor in anchors if (link := parsers._listing_chapter_link(
-            anchor.get("href"), site.url, site.allowed_hosts, r"/shadow-slave/chapter-[a-z0-9-]+/?"))
-        and link[0] == best.url]
-    for anchor in used:
-        label = parsers._inactive_text(anchor)
-        raw = anchor.get_text(" ", strip=True)
-        if (not (parsers.novel_buddy_candidate_from_anchor(anchor, site.url)
-                 or parsers._novel_buddy_title_candidate(anchor, site.url))
-                or not parsers._inactive_visible(anchor) or label.split() != raw.split()
-                or (label and not re.match(r"^(?:Chapter(?=\b|\d)|Ch\.)", label, re.I))):
-            result["outcome"] = "release_label_unverified"
+    # Keep parser selection and counts bounded, but never truncate contrary
+    # evidence within the same heading-delimited section.
+    peers = parsers._semantic_section_anchors(soup, _NEWEST, max_anchors=None)[1] if present else anchors
+    if result["predecessor"] == "verified":
+        previous = (parsers.novel_buddy_candidate_from_anchor(anchors[1], site.url)
+                    or parsers._novel_buddy_title_report(
+                        anchors[1], site.url, context.target, context.target_title,
+                        context.historical, context.historical_title))
+        error = (_release_error(peers, site, previous, context.historical_title)
+                 if previous else "release_label_unverified")
+        if error:
+            result.update(predecessor="contradictory_or_invalid", outcome=error)
             return result, None
+    trusted = context.target_title if best.chapter == context.target else context.historical_title
+    error = _release_error(peers, site, best, trusted)
+    if error:
+        result["outcome"] = error
+        return result, None
     if best.chapter == context.target and parsers.parse_chapter_from_href(best.url) is None:
         result.update(detail_confirmation="pending", outcome="detail_required")
         return result, best
