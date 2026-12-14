@@ -1,5 +1,9 @@
 # Emergency chapter detection
 
+This fallback is dormant under the default [public policy](public-monitoring.md).
+The behavior below applies only after deliberate reactivation of
+`OperatingPolicy.AUTHORITATIVE`. Only fresh scheduled failures count toward activation.
+
 Normal monitoring keeps WebNovel authoritative. Only failed scheduled checks in
 `watch_webnovel` contribute to `webnovel_failures`; optional rechecks during
 `watch_free_sites` and first setup do not contribute. An equal, trustworthy

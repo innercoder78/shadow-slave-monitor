@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
+from enum import Enum
 import os
 import tempfile
 from pathlib import Path
@@ -21,6 +22,15 @@ def _temporary_result_path(env_name: str, filename: str) -> Path:
 MONITOR_RESULT_PATH = _temporary_result_path("SHADOW_SLAVE_MONITOR_RESULT_PATH", "run_result.json")
 WATCHDOG_RESULT_PATH = _temporary_result_path("SHADOW_SLAVE_WATCHDOG_RESULT_PATH", "watchdog_result.json")
 PYTHON_VERSION = "3.12"
+
+class OperatingPolicy(Enum):
+    PUBLIC = "public"
+    AUTHORITATIVE = "authoritative"
+
+
+OPERATING_POLICY = OperatingPolicy.PUBLIC
+PUBLIC_CHECK_INTERVAL = timedelta(minutes=20)
+PUBLIC_SCAN_TIMEOUT_SECONDS = 240
 
 WEBNOVEL_CATALOG_URL = "https://www.webnovel.com/book/22196546206090805/catalog"
 WEBNOVEL_CHECK_INTERVAL = timedelta(minutes=20)

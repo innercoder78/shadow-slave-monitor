@@ -17,6 +17,7 @@ import requests
 
 from shadow_slave_monitor.config import MAX_CHAPTER, MIN_CHAPTER, TITLE_MAX_LENGTH, WEBNOVEL_CATALOG_URL, PUBLIC_SITES, SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT, SourceConfig
 from shadow_slave_monitor.http_client import HttpFetchError, fetch_html, fetch_json, safe_exception_category
+from shadow_slave_monitor.public_evidence import listing_path, title_key, valid_evidence
 from shadow_slave_monitor.models import ChapterReport, VerifiedEmergencyReport
 from shadow_slave_monitor.emergency import RENTRY_EMERGENCY_LIMIT, valid_checkpoint, telegram_emergency_evidence_url
 from shadow_slave_monitor.diagnostics import HtmlDocument, ResponseMetadata, bounded_counters, challenge_suspected, diagnostic_summary, parser_code
@@ -612,6 +613,8 @@ def _novel_buddy_title_candidate(anchor: Any, base_url: str) -> tuple[str, str] 
 def _novel_buddy_visible(tag: Any) -> bool:
     return _inactive_visible(tag) and all(
         node.get("aria-hidden", "").strip().casefold() != "true"
+        and not node.has_attr("inert")
+        and not {"hidden", "d-none", "invisible", "sr-only", "visually-hidden"}.intersection(node.get("class", ()))
         and not re.search(r"(?:^|;)\s*(?:opacity\s*:\s*0(?:\.0+)?%?|visibility\s*:\s*collapse)"
                           r"\s*(?:!important\s*)?(?:;|$)", node.get("style", ""), re.I)
         for node in (tag, *tag.parents)
@@ -645,9 +648,10 @@ class _NovelBuddyRow:
     visible_label: bool
 
 
-def _novel_buddy_row(item: Any, base_url: str) -> _NovelBuddyRow | None:
+def _novel_buddy_row(item: Any, base_url: str, *, public_scan=False) -> _NovelBuddyRow | None:
     anchors = item.find_all("a")
-    visible = [a for a in anchors if _novel_buddy_visible(a)]
+    visible_link = _public_visible if public_scan else _novel_buddy_visible
+    visible = [a for a in anchors if visible_link(a)]
     if anchors and not visible:
         return None
     labels = [tag for tag in item.select("[data-chapter-name]") if _novel_buddy_visible(tag)]
@@ -689,7 +693,9 @@ def _novel_buddy_row(item: Any, base_url: str) -> _NovelBuddyRow | None:
             and column and column.name == "span" and not column.find("button")
             and label and label.name == "span" and label.get("data-chapter-name") == "true"
             and label.find_parent("a") is anchor and not label.find_parent("button")
-            and not label.find("button")):
+            and not label.find("button")
+            and (not public_scan or (_public_text(column) == _novel_buddy_text(column)
+                                     and _public_text(label) == texts[0]))):
         numbered = _inactive_label(texts[0], "Novel Buddy")
         if numbered and numbered[1]:
             chapter, title = numbered
@@ -739,7 +745,9 @@ class _NovelBuddyListing:
         return first
 
 
-def _novel_buddy_listing(soup: BeautifulSoup, base_url: str) -> _NovelBuddyListing | None:
+def _novel_buddy_listing(
+    soup: BeautifulSoup, base_url: str, *, public_scan=False,
+) -> _NovelBuddyListing | None:
     """None means legacy markup. An invalid structured listing must stay rejected."""
     tabs = [button for button in soup.select("section button") if _novel_buddy_visible(button)
             and any(_novel_buddy_text(span) == "Chapters" for span in button.find_all("span", recursive=False))]
@@ -773,7 +781,7 @@ def _novel_buddy_listing(soup: BeautifulSoup, base_url: str) -> _NovelBuddyListi
                 and bool(_listing_chapter_link(base_url, base_url, _NOVEL_BUDDY_HOSTS, r"/shadow-slave/?"))
                 and _novel_buddy_declarations(soup, base_url, base_url))
     rows = [row for item in listing.find_all("li", recursive=False)
-            if _novel_buddy_visible(item) and (row := _novel_buddy_row(item, base_url))]
+            if _novel_buddy_visible(item) and (row := _novel_buddy_row(item, base_url, public_scan=public_scan))]
     return _NovelBuddyListing(rows, identity, newest)
 
 
@@ -960,6 +968,25 @@ def freewebnovel_candidate_from_anchor(
     return None
 
 
+def _latest_anchors(soup, marker, marker_pattern, *, public=False):
+    section = marker.find_parent("section")
+    if public and section is None:
+        # Do not climb past an empty latest block into a sibling catalog.
+        section = marker.find_parent(["article", "div"])
+    _, anchors = _semantic_section_anchors(soup, marker_pattern, max_anchors=None, section=section)
+    if section is None and not anchors:
+        # Some templates put the heading and list directly under body.
+        listing = marker.parent.find_next_sibling()
+        if listing and listing.name in {"div", "ul", "ol", "a"} and not listing.find(re.compile(r"^h[1-6]$")):
+            if listing.name == "a":
+                while listing and listing.name == "a":
+                    anchors.append(listing)
+                    listing = listing.find_next_sibling()
+            else:
+                anchors = listing.find_all("a", href=True)
+    return anchors
+
+
 def parse_freewebnovel_candidates(
     soup: BeautifulSoup, base_url: str,
     expected_chapter: int | None = None, expected_title: str | None = None,
@@ -971,19 +998,7 @@ def parse_freewebnovel_candidates(
     if len(markers) > 1:
         return []
     if markers:
-        marker = markers[0]
-        section = marker.find_parent("section")
-        _, anchors = _semantic_section_anchors(soup, marker_pattern, max_anchors=None, section=section)
-        if section is None and not anchors:
-            # Some templates put the heading and list directly under body.
-            listing = marker.parent.find_next_sibling()
-            if listing and listing.name in {"div", "ul", "ol", "a"} and not listing.find(re.compile(r"^h[1-6]$")):
-                if listing.name == "a":
-                    while listing and listing.name == "a":
-                        anchors.append(listing)
-                        listing = listing.find_next_sibling()
-                else:
-                    anchors = listing.find_all("a", href=True)
+        anchors = _latest_anchors(soup, markers[0], marker_pattern)
     else:
         anchors = soup.find_all("a", href=True)
 
@@ -1391,7 +1406,7 @@ def parse_novelfull_candidates(
                                              {"novelfull.com", "www.novelfull.com"},
                                              expected_chapter, expected_title,
                                              previous_chapter, previous_title))
-        if (first_chapter == expected_chapter and predecessor
+        if (expected_chapter is not None and first_chapter == expected_chapter and predecessor
                 and predecessor.chapter == expected_chapter - 1):
             return [ChapterReport("", expected_chapter, first[0], first[1]), *candidates]
     return []
@@ -1514,7 +1529,7 @@ def parse_freewebnovel_net_candidates(
                                          {"freewebnovel.net", "www.freewebnovel.net"},
                                          expected_chapter, expected_title,
                                          previous_chapter, previous_title))
-    if (first_chapter != expected_chapter or not predecessor
+    if (expected_chapter is None or first_chapter != expected_chapter or not predecessor
             or predecessor.chapter != expected_chapter - 1):
         return []
     return [ChapterReport("", expected_chapter, first[0], first[1]), *found.values()]
@@ -1666,91 +1681,134 @@ def check_telegram_emergency_reports(site: SourceConfig, baseline: int) -> list[
 
     if site.name != "Telegram" or not site.enabled or chapter_validity_category(baseline) is not None:
         raise ParseError("chapter_data_invalid")
+    reports = numbered_telegram_reports(site)
+    numbers = {report.chapter for report in reports}
+    highest = max(numbers)
+    if (highest - baseline > SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT
+            and not set(range(baseline + 1, highest + 1)).issubset(numbers)):
+        raise ParseError("chapter_candidates_ambiguous")
+    return reports
+
+
+@_with_response_diagnostics
+def numbered_telegram_reports(site: SourceConfig, *, public_scan=False) -> list[ChapterReport]:
+    """Verify independently numbered posts without inferring a release target."""
+    if site.name != "Telegram" or not site.enabled:
+        raise ParseError("chapter_data_invalid")
     soup = BeautifulSoup(_fetch_source_html(site), "html.parser")
     if challenge_suspected(soup):
         raise ParseError("chapter_data_missing")
+    if public_scan:
+        for tag in soup.select(".tgme_widget_message_document_title, .tgme_widget_message a[href]"):
+            if not tag.parent:
+                continue
+            label = _public_text(tag)
+            if not label or label.split() != tag.get_text(" ", strip=True).split():
+                tag.decompose()
+            elif tag.name == "a" and "telegra.ph/" in tag["href"] and not (
+                    re.match(r"^(?:Read (?:the )?)?(?:Shadow Slave )?Ch(?:apter)?\b", label, re.I)
+                    or label == tag["href"]):
+                tag.decompose()
     channel = urlparse(site.url).path.removeprefix("/s/").strip("/")
+    claims = []
     reports: dict[int, ChapterReport] = {}
     for node in soup.select(".tgme_widget_message"):
         if not re.fullmatch(rf"{re.escape(channel)}/[1-9][0-9]*", node.get("data-post", "")):
             continue
-        evidence: list[ChapterReport] = []
-        documents: list[tuple[int, str, str | None]] = []
-        title_documents: list[tuple[str, str | None]] = []
-        for title_node in node.select(".tgme_widget_message_document_title"):
-            text = re.sub(r"\s+", " ", title_node.get_text(" ", strip=True)).strip()
-            if not re.fullmatch(r"[1-9][0-9]{2,4}\s+.+\.docx", text, re.IGNORECASE):
-                title_only = re.fullmatch(r"(.+?)\.docx", text, re.IGNORECASE)
-                if title_only and not re.search(r"\b[0-9]+\b", title_only[1]):
-                    title = clean_title(title_only[1])
-                    if title:
-                        title_documents.append((title, closest_href(title_node, "")))
-                continue
-            parsed = parse_telegram_doc_title(text)
-            if parsed is None or chapter_validity_category(parsed[0]) is not None:
-                raise ParseError("chapter_data_invalid")
-            chapter, title = parsed
-            # Emergency evidence must be canonical as supplied. Resolving it
-            # first can erase empty query/fragment delimiters or control bytes.
-            href = closest_href(title_node, "")
-            if href and not telegram_emergency_evidence_url(href, chapter, site.url):
-                raise ParseError("chapter_data_invalid")
-            documents.append((chapter, title, href))
-        for anchor in node.find_all("a", href=True):
-            href = urljoin(site.url, anchor["href"])
-            # Only numbered chapter-shaped links are evidence; title-only links
-            # and arbitrary numbers in the surrounding message cannot authorize.
-            # Document filenames are validated separately. Their title may
-            # itself contain "Chapter N" without being a chapter-link label.
-            document_anchor = anchor.select_one(".tgme_widget_message_document_title") is not None
-            label = None if document_anchor else parse_chapter_text(anchor.get_text(" ", strip=True))
-            # Decode only to recognize and reject encoded chapter-shaped URLs;
-            # accepted evidence must still pass the original canonical URL.
-            if not re.search(r"/[0-9]+-", unquote(href)) and label is None:
-                continue
-            report = parse_telegram_telegra_link(href)
-            if report is None or not telegram_emergency_evidence_url(href, report.chapter, site.url):
-                raise ParseError("chapter_data_invalid")
-            if label and (label[0] != report.chapter or
-                          (label[1] and _normalized_title(label[1]) != _normalized_title(report.title))):
-                raise ParseError("chapter_candidates_ambiguous")
-            evidence.append(report)
-        for chapter, title, href in documents:
-            corroboration = [r for r in evidence if r.chapter == chapter]
-            if not href and not corroboration:
-                raise ParseError("chapter_candidates_ambiguous")
-            # A title repeated by a document and link must not quietly move to
-            # another number. Properly paired chapters may share a title.
-            doc_numbers = {number for number, doc_title, _ in documents
-                           if _normalized_title(doc_title) == _normalized_title(title)}
-            link_numbers = {r.chapter for r in evidence
-                            if _normalized_title(r.title) == _normalized_title(title)}
-            if link_numbers and doc_numbers != link_numbers:
-                raise ParseError("chapter_candidates_ambiguous")
-        # Build evidence by chapter, not by message: a single post may release
-        # several independently numbered documents and matching chapter links.
-        for chapter, title, href in documents:
-            corroboration = [r for r in evidence if r.chapter == chapter]
-            evidence.append(ChapterReport("", chapter, title, href or corroboration[0].url))
-        for title, href in title_documents:
-            matches = {r.chapter for r in evidence if _normalized_title(r.title) == _normalized_title(title)}
-            if evidence and (len(matches) != 1 or
-                             (href and not telegram_emergency_evidence_url(href, next(iter(matches)), site.url))):
-                raise ParseError("chapter_candidates_ambiguous")
+        if public_scan and (not _public_visible(node) or node.select_one(".tgme_widget_message")):
+            continue
+        try:
+            evidence = _numbered_telegram_post(site, node)
+        except (ParseError, ValueError):
+            if not public_scan:
+                raise
+            # A malformed post proves nothing about its peers or a dispute.
+            continue
+        if public_scan:
+            if all(valid_evidence(dict(source=site.name, chapter=r.chapter, title=r.title, url=r.url))
+                   for r in evidence):
+                claims.extend(evidence)
+            continue
         for report in evidence:
             previous = reports.get(report.chapter)
             if previous and _normalized_title(previous.title) != _normalized_title(report.title):
                 raise ParseError("chapter_candidates_ambiguous")
             if previous is None:
                 reports[report.chapter] = report
-    if not reports:
+    if not public_scan:
+        claims = list(reports.values())
+    if not claims:
         raise ParseError("chapter_data_missing")
-    highest = max(reports)
-    if (highest - baseline > SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT
-            and not set(range(baseline + 1, highest + 1)).issubset(reports)):
-        raise ParseError("chapter_candidates_ambiguous")
     return [ChapterReport("Telegram", report.chapter, report.title, report.url,
-                          "Telegram:emergency_numbered_evidence") for report in reports.values()]
+                          "Telegram:emergency_numbered_evidence") for report in claims]
+
+
+def _numbered_telegram_post(site: SourceConfig, node: Any) -> list[ChapterReport]:
+    """Validate the document/link relationships within one canonical post."""
+    evidence: list[ChapterReport] = []
+    documents: list[tuple[int, str, str | None]] = []
+    title_documents: list[tuple[str, str | None]] = []
+    for title_node in node.select(".tgme_widget_message_document_title"):
+        text = re.sub(r"\s+", " ", title_node.get_text(" ", strip=True)).strip()
+        if not re.fullmatch(r"[1-9][0-9]{2,4}\s+.+\.docx", text, re.IGNORECASE):
+            title_only = re.fullmatch(r"(.+?)\.docx", text, re.IGNORECASE)
+            if title_only and not re.search(r"\b[0-9]+\b", title_only[1]):
+                title = clean_title(title_only[1])
+                if title:
+                    title_documents.append((title, closest_href(title_node, "")))
+            continue
+        parsed = parse_telegram_doc_title(text)
+        if parsed is None or chapter_validity_category(parsed[0]) is not None:
+            raise ParseError("chapter_data_invalid")
+        chapter, title = parsed
+        # Emergency evidence must be canonical as supplied. Resolving it
+        # first can erase empty query/fragment delimiters or control bytes.
+        href = closest_href(title_node, "")
+        if href and not telegram_emergency_evidence_url(href, chapter, site.url):
+            raise ParseError("chapter_data_invalid")
+        documents.append((chapter, title, href))
+    for anchor in node.find_all("a", href=True):
+        href = urljoin(site.url, anchor["href"])
+        # Only numbered chapter-shaped links are evidence; title-only links
+        # and arbitrary numbers in the surrounding message cannot authorize.
+        # Document filenames are validated separately. Their title may
+        # itself contain "Chapter N" without being a chapter-link label.
+        document_anchor = anchor.select_one(".tgme_widget_message_document_title") is not None
+        label = None if document_anchor else parse_chapter_text(anchor.get_text(" ", strip=True))
+        # Decode only to recognize and reject encoded chapter-shaped URLs;
+        # accepted evidence must still pass the original canonical URL.
+        if not re.search(r"/[0-9]+-", unquote(href)) and label is None:
+            continue
+        report = parse_telegram_telegra_link(href)
+        if report is None or not telegram_emergency_evidence_url(anchor["href"], report.chapter, site.url):
+            raise ParseError("chapter_data_invalid")
+        if label and (label[0] != report.chapter or
+                      (label[1] and _normalized_title(label[1]) != _normalized_title(report.title))):
+            raise ParseError("chapter_candidates_ambiguous")
+        evidence.append(report)
+    for chapter, title, href in documents:
+        corroboration = [r for r in evidence if r.chapter == chapter]
+        if not href and not corroboration:
+            raise ParseError("chapter_candidates_ambiguous")
+        # A title repeated by a document and link must not quietly move to
+        # another number. Properly paired chapters may share a title.
+        doc_numbers = {number for number, doc_title, _ in documents
+                       if _normalized_title(doc_title) == _normalized_title(title)}
+        link_numbers = {r.chapter for r in evidence
+                        if _normalized_title(r.title) == _normalized_title(title)}
+        if link_numbers and doc_numbers != link_numbers:
+            raise ParseError("chapter_candidates_ambiguous")
+    # Build evidence by chapter, not by message: a single post may release
+    # several independently numbered documents and matching chapter links.
+    for chapter, title, href in documents:
+        corroboration = [r for r in evidence if r.chapter == chapter]
+        evidence.append(ChapterReport("", chapter, title, href or corroboration[0].url))
+    for title, href in title_documents:
+        matches = {r.chapter for r in evidence if _normalized_title(r.title) == _normalized_title(title)}
+        if evidence and (len(matches) != 1 or
+                         (href and not telegram_emergency_evidence_url(href, next(iter(matches)), site.url))):
+            raise ParseError("chapter_candidates_ambiguous")
+    return evidence
 
 
 def check_telegram_emergency(site: SourceConfig, baseline: int) -> ChapterReport:
@@ -2133,6 +2191,7 @@ class _RentryPage:
 
 def _published_rentry_page(
     html: str, url: str, expected_chapter: int, expected_title: str | None, *, emergency: bool = False,
+    public_scan: bool = False,
 ) -> _RentryPage | None:
     """Validate canonical structure, contradictions and publication before identity binding."""
     if url != rentry_chapter_url(expected_chapter):
@@ -2159,6 +2218,11 @@ def _published_rentry_page(
     if len(containers) != 1 or len(articles) != 1:
         raise ParseError("chapter_data_missing")
     article = articles[0]
+    if public_scan and any(
+        not _public_visible(tag) or _public_text(tag).split() != tag.get_text(" ", strip=True).split()
+        for tag in article.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "p"])
+    ):
+        raise ParseError("chapter_data_invalid")
     if (article.select("form, input, iframe, object, embed")
             or soup.select("#challenge-form, #cf-challenge-running, input[type='password']")):
         raise ParseError("chapter_page_confirmation_failed")
@@ -2229,6 +2293,12 @@ def _published_rentry_page(
             if href:
                 raise ReadingDestinationConflict("chapter_page_confirmation_failed")
             raise ParseError("chapter_page_confirmation_failed")
+        # Standalone links bypass the paragraph checks. Removing hidden
+        # descendants can also leave an empty anchor with a valid href.
+        if public_scan:
+            visible_label = _public_text(link)
+            if not visible_label or visible_label.split() != link.get_text(" ", strip=True).split():
+                raise ParseError("chapter_page_confirmation_failed")
         if emergency:
             destination = expected_chapter - 1 if href.endswith(f"/{expected_chapter - 1}ss") else expected_chapter + 1
             label = link.get_text(" ", strip=True).casefold()
@@ -2362,8 +2432,9 @@ def check_rentry(
 @_with_response_diagnostics
 def check_rentry_emergency(
     site: SourceConfig, baseline: int, baseline_title: str | None, checkpoint: dict | None = None,
+    *, public_scan: bool = False, compare_pending: bool = False,
 ) -> list[ChapterReport]:
-    """Return a verified prefix of at most four adjacent chapters from one anchor."""
+    """Check a bounded prefix and optionally compare an independently labeled predecessor."""
     if site.name != "Rentry" or not site.enabled or chapter_validity_category(baseline) is not None:
         raise ParseError("chapter_data_invalid")
     if baseline == MAX_CHAPTER:
@@ -2379,7 +2450,7 @@ def check_rentry_emergency(
             html = _rentry_candidate_html(site, url)
             if html is None:
                 break
-            page = _published_rentry_page(html, url, number, None, emergency=True)
+            page = _published_rentry_page(html, url, number, None, emergency=True, public_scan=public_scan)
             if page is None:
                 break
             if page.explicit_identity:
@@ -2392,9 +2463,26 @@ def check_rentry_emergency(
                     # Only the first unlabelled page can need an additional GET.
                     # An exact 404 here is an unverifiable anchor, not a clean candidate miss.
                     prior_html = _fetch_source_html(site, prior_url, allow_redirects=False)
-                    previous = _published_rentry_page(prior_html, prior_url, baseline, baseline_title, emergency=True)
-                    if previous is None:
+                    previous = _published_rentry_page(
+                        prior_html, prior_url, baseline, None if compare_pending else baseline_title,
+                        emergency=True, public_scan=public_scan,
+                    )
+                    if previous is None or url not in previous.navigation:
                         raise ParseError("series_identity_mismatch")
+                    predecessor = None
+                    if compare_pending and previous.title:
+                        different = baseline_title and title_key(previous.title) != title_key(baseline_title)
+                        if previous.explicit_identity:
+                            # The complete article can contradict a pending title independently.
+                            # It must never authorize a successor through that contradiction.
+                            predecessor = VerifiedEmergencyReport(
+                                site.name, baseline, previous.title, prior_url, "Rentry:predecessor",
+                                checkpoint=previous.checkpoint((baseline, "label", "Shadow Slave")),
+                            )
+                            if different:
+                                return [predecessor]
+                        elif different:
+                            raise ReadingDestinationConflict("chapter_heading_conflict")
                     if checkpoint is not None:
                         anchor = (checkpoint["anchor_chapter"], checkpoint["anchor_type"], checkpoint["anchor_value"])
                         if previous.checkpoint(anchor) != checkpoint:
@@ -2405,17 +2493,287 @@ def check_rentry_emergency(
                         anchor = (baseline, "matched_title", previous.title)
                     else:
                         raise ParseError("series_identity_mismatch")
-                if url not in previous.navigation:
+                    if predecessor:
+                        verified.append(predecessor)
+                elif url not in previous.navigation:
                     raise ParseError("series_identity_mismatch")
         except (ParseError, requests.RequestException, HttpFetchError) as exc:
             if not verified:
                 raise
-            logging.warning("Emergency scan stopped at chapter %d. %s", number, diagnostic_summary(site, exc))
+            logging.warning("Consecutive scan stopped at chapter %d. %s", number, diagnostic_summary(site, exc))
             break
         verified.append(VerifiedEmergencyReport(site.name, number, page.title, url, "Rentry:emergency_verified",
                                                 checkpoint=page.checkpoint(anchor)))
         previous = page
     return verified
+
+
+_PUBLIC_ANCHORS = {
+    "Novel Buddy": novel_buddy_candidate_from_anchor,
+    "NovelFull": novelfull_candidate_from_anchor,
+    "ReadNovelFull": readnovelfull_candidate_from_anchor,
+    "FreeWebNovel.net": freewebnovel_net_candidate_from_anchor,
+    "FreeWebNovel": freewebnovel_candidate_from_anchor,
+    "ShadowSlave.Space": shadowslave_space_candidate_from_anchor,
+}
+
+
+def _public_visible(tag):
+    return _novel_buddy_visible(tag) and all(
+        node.name not in {"button", "form", "select", "dialog"}
+        and node.get("role", "").casefold() not in {"navigation", "button", "menu", "menuitem"}
+        for node in (tag, *tag.parents)
+    )
+
+
+def _public_text(tag):
+    return " ".join(word for text in tag.strings if _public_visible(text.parent) for word in text.split())
+
+
+def _public_href(value):
+    # Validate raw syntax before URL resolution can erase unsafe components.
+    return isinstance(value, str) and len(value) <= 2048 and re.fullmatch(
+        r"(?:https://[a-z0-9.-]+/|/)?[a-z0-9-]+(?:/[a-z0-9-]+)*(?:\.html)?/?", value, re.I | re.ASCII,
+    )
+
+
+def _check_public_identity(site, soup, expected):
+    if soup.find("base", href=True):
+        raise ParseError("series_identity_mismatch")
+    for tag in soup.select('link[rel~="canonical"], meta[property="og:url"]'):
+        value = tag.get("href" if tag.name == "link" else "content", "")
+        if site.name == "Novel Buddy" and expected == site.url:
+            value = value.removesuffix("?utm_source=chatgpt.com")
+        if value in {"/", site.url, site.url + "/"} and not urlparse(expected).path:
+            continue
+        if not _public_href(value):
+            raise ParseError("series_identity_mismatch")
+        parsed = urlparse(urljoin(site.url, value))
+        if (parsed.netloc.casefold() not in site.allowed_hosts
+                or parsed.path.rstrip("/") != urlparse(expected).path.rstrip("/")):
+            raise ParseError("series_identity_mismatch")
+
+
+def _public_anchors(site, soup):
+    pattern = r"^\s*(?:\d+\s+)?Latest\s+Chapters?\b"
+    if site.name == "Novel Buddy":
+        pattern = r"^\s*Newest\s*$"
+    if site.name == "ReadNovelFull":
+        pattern = r"^\s*Latest\s+chapter\s*:?\s*$"
+    markers = soup.find_all(string=re.compile(pattern, re.I))
+    if not markers and site.name != "ReadNovelFull":
+        return False, soup.find_all("a", href=True)
+    if len(markers) != 1 or not _public_visible(markers[0].parent):
+        raise ParseError("chapter_data_missing")
+    return True, _latest_anchors(soup, markers[0], pattern, public=True)
+
+
+def _public_numbered(site, anchor, text, scoped):
+    # Some legacy parsers intentionally accept a bare href when a target is
+    # known. Independent publication requires a visible release label as well.
+    if not text or text.split() != anchor.get_text(" ", strip=True).split():
+        return None
+    if site.name == "FreeWebNovel":
+        return freewebnovel_candidate_from_anchor(anchor, site.url, allow_title_only=scoped)
+    if site.name == "ShadowSlave.Space":
+        match = re.fullmatch(r"(?:([0-9]{1,5}) )?(?:Shadow Slave )?Chapter ([0-9]{1,5})"
+                             r"(?: New|\s*[:–—-]\s*(.+))?", text, re.I)
+        if not match or match[1] and match[1] != match[2]:
+            return None
+        if match[3]:
+            if not _normalized_title(match[3]) or is_non_chapter_title(match[3]):
+                return None
+            link = shadowslave_space_candidate_from_anchor(anchor, site.url)
+            return ChapterReport("", link.chapter, clean_title(match[3]), link.url) if link else None
+    elif site.name == "Novel Buddy":
+        if not parse_novel_buddy_chapter_text(text) and not _title_only_label(_NOVEL_BUDDY_TIME.sub("", text)):
+            return None
+    else:
+        label = re.fullmatch(r"(?:Shadow Slave )?Ch(?:apter)?\.?\s*[0-9]{1,5}"
+                             r"(?:(?:\s*[:–—-]\s*|\s+)([^|]+))?", text, re.I)
+        if not label or label[1] and (not _normalized_title(label[1]) or is_non_chapter_title(label[1])):
+            return None
+    return _PUBLIC_ANCHORS[site.name](anchor, site.url)
+
+
+def _unchanged_title(site, anchor, baseline, title):
+    if (not baseline or not title or not _public_visible(anchor) or not _public_href(anchor.get("href"))
+            or _public_text(anchor).split() != anchor.get_text(" ", strip=True).split()):
+        return False
+    if site.name == "Novel Buddy":
+        candidate = _novel_buddy_title_candidate(anchor, site.url)
+    elif site.name in {"NovelFull", "ReadNovelFull", "FreeWebNovel.net"}:
+        candidate = _title_slug_candidate(anchor, site.url, set(site.allowed_hosts))
+    else:
+        return False
+    if not candidate or _normalized_title(candidate[0]) != _normalized_title(title):
+        return False
+    detail = BeautifulSoup(_fetch_source_html(site, candidate[1]), "html.parser")
+    _check_public_identity(site, detail, candidate[1])
+    for heading in detail.find_all(["h1", "h2"]):
+        heading.string = _public_text(heading)
+    if site.name == "Novel Buddy":
+        _confirm_novel_buddy_chapter_page(str(detail), baseline, title)
+    else:
+        _confirm_title_only_chapter_page(str(detail), title)
+    return True
+
+
+def _enrich_public_space(site, report):
+    try:
+        detail = BeautifulSoup(_fetch_source_html(site, report.url), "html.parser")
+    except Exception as exc:
+        logging.warning("Public title enrichment failed safely: %s", safe_exception_category(exc))
+        return report
+    try:
+        _check_public_identity(site, detail, report.url)
+    except ParseError:
+        return None
+    titles = {}
+    for heading in detail.find_all(["h1", "h2", "title"]):
+        text = _public_text(heading)
+        label = parse_chapter_text(text)
+        if label and (not re.match(r"^(?:Shadow Slave )?Chapter\b", text, re.I)
+                      or any(int(n) != report.chapter for n in re.findall(r"\bChapter\s+([0-9]+)", text, re.I))):
+            return None
+        heading.string = text
+        try:
+            title = parse_shadowslave_space_chapter_title(str(heading), report.chapter)
+        except Exception as exc:
+            logging.warning("Public title parser failed safely: %s", safe_exception_category(exc))
+            return report
+        if title:
+            titles[title_key(title)] = title
+    if len(titles) > 1:
+        return None
+    return ChapterReport(site.name, report.chapter, next(iter(titles.values()), None), report.url)
+
+
+def _structured_disputes(listing: _NovelBuddyListing) -> set[int]:
+    """Check newest-first order once per disputed chapter, keeping both claims."""
+    titles = {}
+    for row in listing.rows:
+        report = row.report
+        if report and valid_evidence(dict(source="Novel Buddy", chapter=report.chapter,
+                                          title=report.title, url=report.url)):
+            titles.setdefault(report.chapter, set()).add(title_key(report.title))
+    disputed = {number for number, keys in titles.items() if len(keys) > 1}
+    layout = []
+    seen = set()
+    for row in listing.rows:
+        if row.report and row.report.chapter in disputed:
+            # Only the layout check uses the first position. Malformed rows
+            # still participate in its vetoes and no duplicate can be published.
+            if row.report.chapter in seen:
+                continue
+            seen.add(row.report.chapter)
+        layout.append(row)
+    if not _NovelBuddyListing(layout, listing.identity, listing.newest).latest():
+        raise ParseError("chapter_data_invalid")
+    return disputed
+
+
+@_with_response_diagnostics
+def check_public_listing(
+    site: SourceConfig, baseline: int | None, baseline_title: str | None, pending_first: int | None,
+) -> list[ChapterReport]:
+    """Keep independently numbered releases through cross-source comparison."""
+    if not site.enabled or site.name not in _PUBLIC_ANCHORS or site not in PUBLIC_SITES:
+        raise ParseError("chapter_data_invalid")
+    soup = BeautifulSoup(_fetch_source_html(site), "html.parser")
+    if challenge_suspected(soup):
+        raise ParseError("chapter_data_missing")
+    _check_public_identity(site, soup, site.url)
+    for heading in soup.find_all("h1"):
+        label = _public_text(heading)
+        if (label and not re.search(r"\bShadow\s*Slave\b", label, re.I)
+                and not re.fullmatch(r"(?:Latest )?Chapters?", label, re.I)):
+            raise ParseError("series_identity_mismatch")
+
+    listing = _novel_buddy_listing(soup, site.url, public_scan=True) if site.name == "Novel Buddy" else None
+    veto = set()
+    scoped = False
+    unchanged = False
+    if listing is not None:
+        # Apply the structured listing's target-specific duplicate and malformed
+        # row checks to each release. Never fall back to unstructured links.
+        conflicts = _structured_disputes(listing)
+        # Index malformed claims and repeated title slugs once for the whole
+        # list. Re-running latest(target) for each chapter would be quadratic.
+        slugs = set()
+        ambiguous = set()
+        for row in listing.rows:
+            if not row.report:
+                veto.update(row.numbers)
+                ambiguous.update(row.slugs)
+            else:
+                slug = _title_slug(row.report.title)
+                if slug in slugs:
+                    ambiguous.add(slug)
+                slugs.add(slug)
+        # A repeated slug must not erase one side of a verified dispute.
+        candidates = [row.report for row in listing.rows if row.report and (
+            row.report.chapter in conflicts or _title_slug(row.report.title) not in ambiguous
+        )]
+    else:
+        scoped, anchors = _public_anchors(site, soup)
+        candidates = []
+        for index, anchor in enumerate(anchors):
+            href = anchor.get("href")
+            text = _public_text(anchor) if _public_href(href) else ""
+            path = listing_path(site.name, urljoin(site.url, href)) if text else None
+            report = _public_numbered(site, anchor, text, scoped) if path else None
+            if path and any(n != path[1] for n in re.findall(
+                    r"\bCh(?:apter)?\.?\s*([0-9]{1,5})\b", text, re.I)):
+                veto.add(int(path[1]))
+                report = None
+            if scoped and index == 0 and not report:
+                if (site.name == "ReadNovelFull" and len(anchors) != 1
+                        or not _unchanged_title(site, anchor, baseline, baseline_title)):
+                    raise ParseError("chapter_data_invalid")
+                unchanged = True
+            if report:
+                if unchanged and report.chapter > baseline:
+                    raise ParseError("chapter_candidates_ambiguous")
+                candidates.append(report)
+        if site.name == "ReadNovelFull" and len({r.chapter for r in candidates}) > 1:
+            raise ParseError("chapter_candidates_ambiguous")
+
+    accepted = {}
+    disputed = {}
+    for report in candidates:
+        number = report.chapter
+        if baseline is not None and number > baseline + SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT:
+            continue
+        if not valid_evidence(dict(source=site.name, chapter=number, url=report.url, title=report.title)):
+            if scoped and not unchanged and report is candidates[0]:
+                raise ParseError("chapter_data_invalid")
+            continue
+        previous = accepted.get(number)
+        if previous and previous.title and report.title and title_key(previous.title) != title_key(report.title):
+            # Preserve the opposing claim even without a pending retry. A peer
+            # must not reintroduce this chapter after the local comparison.
+            disputed[number] = ChapterReport(site.name, number, report.title, report.url)
+        if not previous or not previous.title:
+            accepted[number] = ChapterReport(site.name, number, report.title, report.url)
+    for number in veto:
+        if number not in disputed:
+            accepted.pop(number, None)
+    if site.name == "ShadowSlave.Space" and accepted and not accepted[max(accepted)].title:
+        number = max(accepted)
+        enriched = _enrich_public_space(site, accepted.pop(number))
+        if enriched:
+            accepted[number] = enriched
+    if not accepted:
+        if unchanged:
+            return []
+        raise ParseError("chapter_data_missing")
+    # A lone stale endpoint suffices for health. Keep every pending and
+    # newer claim, including contradictory titles that must block a retry.
+    latest = max(accepted)
+    floor = pending_first or baseline or 0
+    numbers = [n for n in sorted(accepted, reverse=True) if n == latest or n >= floor]
+    return [accepted[n] for n in numbers] + [disputed[n] for n in numbers if n in disputed]
 
 
 @_with_response_diagnostics
@@ -2440,7 +2798,6 @@ def check_public_site(
     if chikari_api:
         raw_candidates = _chikari_api_candidates(site)
     candidates = filter_public_candidates(raw_candidates, site.name)
-
     if not candidates:
         counters = {"challenge_indicators": int(challenge_suspected(soup)),
                     "invalid_chapters": len(raw_candidates) - len(candidates)}
@@ -2468,8 +2825,8 @@ def check_public_site(
     if chikari_api:
         best = _verify_chikari_api_chapter(site, best)
     elif (site.name in {"Novel Buddy", "NovelFull", "ReadNovelFull", "FreeWebNovel.net"}
-          and expected_chapter is not None and best.chapter == expected_chapter
-          and best.title and _normalized_title(best.title) == _normalized_title(expected_title)
+          and best.title and best.chapter == expected_chapter
+          and _normalized_title(best.title) == _normalized_title(expected_title)
           and parse_chapter_from_href(best.url) is None):
         page_html = _fetch_source_html(site, best.url)
         if site.name == "Novel Buddy":
@@ -2481,8 +2838,11 @@ def check_public_site(
     report = ChapterReport(site.name, best.chapter, best.title, best.url, strategy)
     if report.source == "ShadowSlave.Space" and report.title is None:
         try:
-            title = parse_shadowslave_space_chapter_title(_fetch_source_html(site, report.url), report.chapter)
+            detail = _fetch_source_html(site, report.url)
+            title = parse_shadowslave_space_chapter_title(detail, report.chapter)
             report = ChapterReport(report.source, report.chapter, title, report.url, report.strategy)
+        except ReadingDestinationConflict:
+            raise
         except Exception as exc:
             logging.warning(
                 "ShadowSlave.Space title enrichment failed safely: category=%s type=%s",

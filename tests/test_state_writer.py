@@ -315,6 +315,26 @@ class StateWriterPersistenceTests(unittest.TestCase):
             self.assertEqual(push_calls, [])
             self.assertEqual(subprocess.run(["git", "status", "--porcelain=v1"], cwd=repo, check=True, stdout=subprocess.PIPE, text=True).stdout, "")
 
+    def test_missing_monitor_file_and_cycle_replay_use_a_single_creation_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            self.write_json(repo / "state/watchdog_state.json", initial_watchdog_state())
+            self.run_git(repo, "init", "-b", "main")
+            self.run_git(repo, "add", "state/watchdog_state.json")
+            self.run_git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                         "commit", "-m", "initial watchdog")
+            artifact = Path(tmp) / "artifact"
+            path = "state/state.json"
+            state = dict(initial_state(), mode="watch_public_sites", public_cycle=123, public_scan_health="failed")
+            self.write_artifact(repo, artifact, path, state, hashlib.sha256(b"").hexdigest())
+            pushes = []
+            with chdir(repo):
+                self.persist(artifact, path, pushes)
+                self.persist(artifact, path, pushes)
+                self.assertEqual(len(pushes), 1)
+                self.assertEqual(json.loads(Path(path).read_text()), state)
+
     def test_applicable_watchdog_artifact_identical_to_current_state_exits_successfully(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"

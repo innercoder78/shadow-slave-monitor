@@ -41,6 +41,7 @@ class ReadingLink:
 
 
 class Health(StrEnum):
+    SKIPPED = "skipped"
     HEALTHY = "healthy"
     DEGRADED = "degraded"
     FAILED = "failed"
@@ -52,6 +53,7 @@ class ChapterReport:
     title: str | None
     url: str
     strategy: str = "unknown"
+    coverage: tuple[tuple[str, int], ...] = field(default=(), kw_only=True)
     reading_link: ReadingLink | None = field(default=None, kw_only=True)
 
 @dataclass(frozen=True, slots=True)

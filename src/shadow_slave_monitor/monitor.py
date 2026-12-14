@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
+from shadow_slave_monitor import config, public_scan
 from shadow_slave_monitor.config import MONITOR_RESULT_PATH, PUBLIC_SITE_CONSECUTIVE_FAILURE_LIMIT, PUBLIC_SITE_ORDER, PUBLIC_SITE_WORKERS, PUBLIC_SITES, PUBLIC_SOURCE_RECOVERY_PROBE_INTERVAL, PUBLIC_SOURCE_RECOVERY_PROBE_WINDOW, STATE_PATH, SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT, WEBNOVEL_CHECK_INTERVAL, WEBNOVEL_CHECK_WINDOW, WEBNOVEL_EMERGENCY_FAILURE_LIMIT, WEBNOVEL_SOURCE
 from shadow_slave_monitor.diagnostics import diagnostic_summary
 from shadow_slave_monitor.models import VerifiedEmergencyReport, ChapterReport, Health, ReadingLink, RunResult, first_new_chapter
@@ -215,9 +216,13 @@ def try_deliver_pending(state: dict[str, Any], result: RunResult) -> PendingDeli
     pending = state.get("pending_notification")
     if pending is None:
         return PendingDeliveryOutcome.NONE
+    if pending.get("conflicted_chapters"):
+        result.fail("pending publication evidence is disputed")
+        return PendingDeliveryOutcome.NOT_DELIVERED
     previous_seen, report = report_from_pending(pending)
     latest_seen = parse_int(state.get("latest_seen"))
-    if previous_seen != latest_seen:
+    if (previous_seen != latest_seen or state["mode"] == "watch_public_sites"
+            and "first_chapter_link" not in pending and "emergency_provenance" not in pending):
         report = replace(report, reading_link=None)
     if latest_seen is not None and report.chapter <= latest_seen:
         result.fail("pending notification is not newer than latest_seen")
@@ -239,7 +244,10 @@ def try_deliver_pending(state: dict[str, Any], result: RunResult) -> PendingDeli
     state["pending_notification"] = None
     if "emergency_provenance" in pending:
         state["emergency_provenance"] = pending["emergency_provenance"]
-    set_watch_webnovel(state)
+    if "public_provenance" in pending:
+        state["public_provenance"] = pending["public_provenance"]
+    if state["mode"] != "watch_public_sites":
+        set_watch_webnovel(state)
     return PendingDeliveryOutcome.DELIVERED
 
 def queue_or_send(state: dict[str, Any], report: ChapterReport, result: RunResult) -> None:
@@ -256,7 +264,8 @@ def queue_or_send(state: dict[str, Any], report: ChapterReport, result: RunResul
     state["latest_title"] = report.title
     state["latest_url"] = report.url
     state["pending_notification"] = None
-    set_watch_webnovel(state)
+    if state["mode"] != "watch_public_sites":
+        set_watch_webnovel(state)
 
 def first_setup(state: dict[str, Any], result: RunResult) -> None:
     logging.info("Running first setup. No notification will be sent.")
@@ -557,6 +566,74 @@ def run_watch_free_sites(state: dict[str, Any], result: RunResult) -> None:
         )
         try_deliver_pending(state, result)
 
+def enter_public_mode(state: dict) -> None:
+    """Migrate only after legacy state validation, before any production request."""
+    pending = state["pending_notification"] or {}
+    for history in (state, pending):
+        checkpoint = (history.get("emergency_provenance") or {}).get("checkpoint")
+        if checkpoint and checkpoint["chapter"] > (state["public_checkpoint"] or {}).get("chapter", 0):
+            state["public_checkpoint"] = checkpoint
+    state.update(mode="watch_public_sites", target_chapter=None, target_title=None, target_url=None,
+                 public_source_failures={}, webnovel_failures=0, webnovel_failure_cycle=None,
+                 emergency_last_check_ok=None)
+
+
+def run_public_cycle(state: dict, result: RunResult) -> None:
+    enter_public_mode(state)
+    cycle = int(utc_now().timestamp() // config.PUBLIC_CHECK_INTERVAL.total_seconds())
+    sites = tuple(site for site in PUBLIC_SITES if site.enabled)
+    if not sites or len({site.name for site in sites}) != len(sites):
+        result.fail("empty or duplicate public source inventory")
+        return
+    if state["public_cycle"] is not None and cycle <= state["public_cycle"]:
+        logging.info("Skipping already completed public scan for UTC cycle %s.", cycle)
+        if cycle < state["public_cycle"] or state["public_scan_health"] == Health.FAILED:
+            result.fail("public scan failed or cycle clock regressed")
+        else:
+            result.status = Health.SKIPPED
+        try_deliver_pending(state, result)
+        return
+
+    baseline = public_scan.Baseline.from_state(state)
+    results = public_scan.collect(sites, baseline)
+    pending = state["pending_notification"]
+    evidence = public_scan.select(sites, baseline, results, result, pending=pending)
+    if not baseline.chapter and not evidence:
+        result.fail("initial public baseline unavailable")
+    # Only completed collection claims the start cycle. Delivery has separate health.
+    state.update(public_cycle=cycle, public_scan_health=result.status.value)
+    if evidence:
+        report, proof = public_scan.release(state, evidence)
+        for item in evidence:
+            if "checkpoint" in item:
+                state["public_checkpoint"] = item["checkpoint"]
+        if baseline.chapter is None:
+            state.update(latest_seen=report.chapter, latest_title=report.title,
+                         latest_url=report.url, public_provenance=proof)
+            return
+        if pending is None:
+            queue_or_send(state, report, result)
+            destination = state["pending_notification"] or state
+            destination["public_provenance"] = proof
+            return
+        # A peer may have caught up to an undelivered public endpoint.
+        merge_pending(pending, state["latest_seen"], report)
+        pending.update(public_provenance=proof, title=report.title, url=report.url)
+    try_deliver_pending(state, result)
+
+
+def run_authoritative_cycle(state: dict, first: bool, result: RunResult) -> None:
+    if state["mode"] == "watch_public_sites":
+        # An old official high-water mark is never a fresh target.
+        set_watch_webnovel(state)
+    if first:
+        first_setup(state, result)
+    elif state["mode"] == "watch_free_sites":
+        run_watch_free_sites(state, result)
+    else:
+        run_watch_webnovel(state, result)
+
+
 def main() -> None:
     configure_logging()
     result = RunResult()
@@ -564,14 +641,12 @@ def main() -> None:
     try:
         state, first = load_state(STATE_PATH)
         original_state_json = json.dumps(state, sort_keys=True, default=str)
-        if first:
-            first_setup(state, result)
-        elif state.get("mode") == "watch_free_sites":
-            run_watch_free_sites(state, result)
-        elif state.get("mode") == "watch_webnovel":
-            run_watch_webnovel(state, result)
+        if config.OPERATING_POLICY is config.OperatingPolicy.PUBLIC:
+            run_public_cycle(state, result)
+        elif config.OPERATING_POLICY is config.OperatingPolicy.AUTHORITATIVE:
+            run_authoritative_cycle(state, first, result)
         else:
-            result.fail("critical configuration value mode is invalid")
+            result.fail("invalid operating policy")
         if state is not None and (getattr(state, "needs_persistence", False)
                                   or json.dumps(state, sort_keys=True, default=str) != original_state_json):
             save_state(state)

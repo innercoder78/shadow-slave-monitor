@@ -27,7 +27,7 @@ WATCHDOG_LOOKBACK_MARGIN = timedelta(minutes=30)
 MAX_WORKFLOW_RUN_PAGES = 10
 MONITOR_ARTIFACT_NAME = "monitor-state"
 NON_FAILED_MONITOR_RESULTS = {"healthy", "degraded"}
-ALL_MONITOR_RESULTS = NON_FAILED_MONITOR_RESULTS | {"failed"}
+ALL_MONITOR_RESULTS = NON_FAILED_MONITOR_RESULTS | {"failed", "skipped"}
 ACTIVE_WORKFLOW_STATUSES = {"queued", "in_progress", "waiting", "requested", "pending"}
 GITHUB_REQUEST_ATTEMPTS = 3
 GITHUB_RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
@@ -419,6 +419,8 @@ def run_timestamp_string(run: dict[str, Any] | None) -> str | None:
 def monitor_completion_result(run: dict[str, Any]) -> str | None:
     result = run.get("monitor_result")
     if result in ALL_MONITOR_RESULTS:
+        if result in NON_FAILED_MONITOR_RESULTS and run.get("conclusion") not in (None, "success"):
+            return "failed"  # A rejected writer invalidates an otherwise successful scan.
         return str(result)
     if "monitor_result" not in run and run.get("conclusion") == "success":
         return "healthy"

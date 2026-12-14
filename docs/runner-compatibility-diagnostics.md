@@ -1,5 +1,9 @@
 # Runner compatibility diagnostics
 
+The isolated core comparison still tests the official endpoint and emergency
+parser explicitly. Neither check activates the dormant authority policy.
+A validated public-only history provides a baseline even without paid confirmation.
+
 This is a manual, read-only investigation. It does not migrate production or
 establish the cause of the October 26–27, 2026 incident. The historical authority
 failure was an HTTPError with an unknown status. The emergency source returned

@@ -6,24 +6,28 @@ I find it much better than repeatedly refreshing several websites whenever new c
 
 ## HOW DOES IT WORK?
 
-While waiting for a new chapter, the monitor checks the paid website (the source for this novel) approximately every 20 minutes. When the paid source confirms a new chapter, the monitor begins checking public free sources every 5 minutes until that exact chapter becomes available.
+Production monitors public chapter availability. The five-minute trigger is
+unchanged. The first run in each 20-minute UTC cycle starts one independent
+process for every enabled entry in `PUBLIC_SITES`. All checks finish, fail or
+time out before any new or due notification is sent.
 
-Once the chapter is found, the monitor sends a notification through ntfy and returns to watching the paid source for new chapters.
+A single trustworthy numbered release can advance the monitor. It sends one
+ntfy alert for the highest accepted chapter, listing sources in configuration
+order. If the chapter number advances by several places, each source shows the
+chapters it verified. A direct reading link must point to the first new chapter.
+Otherwise the alert uses the general source URL. Later catch-up creates no alert.
 
-If an ntfy notification fails, it is saved and retried later (but it is VERY rare for the ntfy service to have problems). The monitor continues checking for newer chapters in the meantime and can combine several pending chapters into one notification.
+Failed deliveries keep their original range start and retry schedule. New evidence
+can extend that range. A pending retry never prevents a scheduled scan.
+The monitor tracks delivery, not which chapters a subscriber has read.
 
-If the last successful notification covered chapter 3268 and chapters through 3271 become available, the next notification announces three chapters and shows the title of 3271. A verified chapter link opens 3269. The monitor tracks successful notifications only. It has no record of which chapters a subscriber has read.
+The default `OperatingPolicy.PUBLIC` disables production WebNovel requests and
+emergency polling. Public availability says nothing about paid release status.
+See [public monitoring and reactivation](docs/public-monitoring.md) for validation,
+state migration, failure handling and how to restore the authoritative policy.
 
-A failed delivery keeps its original starting chapter when newer releases join the retry. Each displayed source uses a direct link only when the monitor has verified that source for the start of the range. Otherwise it shows the configured general URL, or just the name for an unknown historical source.
-
-After four distinct failed scheduled checks of the paid source, a persistent
-emergency fallback can detect independently verified chapters from two configured
-public sources. It checks each source once per eligible 20-minute cycle, remains active through
-extended outages, and stops automatically when the paid source recovers. See
-[emergency operation and recovery](docs/emergency-fallback.md) for the verification,
-state, and scheduling rules.
-
-A separate watchdog runs through GitHub Actions approximately every 90 minutes. It sends an error notification only if the main monitor has not completed successfully for at least five hours.
+The watchdog runs approximately every 90 minutes and alerts after five hours
+without a successful monitor result. Skips do not refresh that clock.
 
 An independent [scheduled public diagnostic](docs/scheduled-public-diagnostics.md)
 runs twice daily on Ubuntu 26.04 and supports manual execution. It observes only
@@ -60,7 +64,8 @@ Keep the following in mind if you fork this repository:
 
 3. Open the repository’s **Actions** tab, select **Shadow Slave chapter monitor**, and run it manually once on the `main` branch.
 
-   The first run initializes the monitor without sending a new-chapter notification.
+   A missing state file triggers silent initialization. A fork that includes an
+   existing state file inherits its delivery and pending history.
 
 4. Create one cron-job.org task that triggers the **Shadow Slave chapter monitor** workflow every five minutes.
 
@@ -75,8 +80,8 @@ Keep the following in mind if you fork this repository:
 In **Actions**, select **Public source diagnostics**, click **Run workflow**, choose the
 repository branch to check, and enter the exact enabled public source name from
 `src/shadow_slave_monitor/config.py` (including spaces and capitalization). The workflow
-uses that selected checkout and makes a real, read-only source check, even when normal
-monitor checks are suppressed. It reads the existing target context without
+uses that selected checkout and makes a real, read-only source check. It reads the
+public baseline in public mode or the active target in authoritative mode without
 saving state, updating failure counters, or sending ntfy notifications. No notification
 secrets or write permissions are required.
 
@@ -106,7 +111,7 @@ Expected source failures are diagnostic outcomes and leave the workflow successf
 invalid source names, invalid state, dependency/setup failures, or internal errors fail
 it. This workflow is independent of the scheduled monitor and watchdog.
 
-Eight public sources participate in production polling in their configured order.
+The enabled inventory currently contains eight public sources.
 The four disabled integrations retain their definitions and parsers. Production
 polling, recovery probes, failure reporting and enabled-source diagnostics use
 only enabled entries. The isolated runner continues to check its original two
@@ -119,7 +124,7 @@ punctuation within titles. Conflicting labels for the same chapter disqualify it
 even when one label matches. A rejected latest entry cannot use a catalog link
 as confirmation. Other enabled sources can still report the chapter.
 
-Parser revision 10 validates historical failure counts before dropping counters
+Under the retained authoritative policy, parser revision 10 validates historical failure counts before dropping counters
 for the two newly disabled integrations. It also clears old suppression for the
 two repaired listing parsers, so they can be checked at the next eligible poll.
 Other revision 9 source counters retain their values. Loading a current state
