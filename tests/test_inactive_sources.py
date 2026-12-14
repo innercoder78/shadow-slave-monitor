@@ -336,7 +336,8 @@ class PreviousInventoryMigrationTests(unittest.TestCase):
                  patch.object(monitor, "save_state") as save, \
                  patch.object(monitor, "write_result"):
                 with self.assertRaises(SystemExit):
-                    monitor.main()
+                    with patch.object(monitor.config, "OPERATING_POLICY", monitor.config.OperatingPolicy.AUTHORITATIVE):
+                        monitor.main()
             notify.assert_not_called()
             official.assert_not_called()
             save.assert_not_called()

@@ -540,7 +540,8 @@ class TargetMonitorTests(unittest.TestCase):
              patch.object(monitor, "save_state") as save, patch.object(monitor, "write_result"), \
              patch.object(monitor, "send_new_chapter") as send:
             for _ in range(8):
-                monitor.main()
+                with patch.object(monitor.config, "OPERATING_POLICY", monitor.config.OperatingPolicy.AUTHORITATIVE):
+                    monitor.main()
             self.assertEqual(get.call_count, 8)
             save.assert_not_called()
             send.assert_not_called()
@@ -634,7 +635,8 @@ class TargetMonitorTests(unittest.TestCase):
              patch.object(monitor, "load_state", return_value=(state, False)), \
              patch.object(monitor, "save_state") as save, patch.object(monitor, "write_result"), \
              patch.object(monitor, "send_new_chapter") as send:
-            monitor.main()
+            with patch.object(monitor.config, "OPERATING_POLICY", monitor.config.OperatingPolicy.AUTHORITATIVE):
+                monitor.main()
         save.assert_not_called()
         send.assert_not_called()
         self.assertEqual(state, original)

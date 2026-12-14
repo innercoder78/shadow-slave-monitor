@@ -15,12 +15,13 @@ from typing import Any
 from urllib.parse import urlparse
 
 from shadow_slave_monitor.config import MAX_CHAPTER, MIN_CHAPTER, MAX_WEBNOVEL_CYCLE, WEBNOVEL_EMERGENCY_FAILURE_LIMIT, PUBLIC_SITE_CONSECUTIVE_FAILURE_LIMIT, PUBLIC_SOURCE_PARSER_REVISION, PUBLIC_SITES, STATE_PATH, WATCHDOG_STATE_PATH
+from shadow_slave_monitor.public_evidence import endpoint, valid_provenance
 from shadow_slave_monitor.models import ReadingLink, first_new_chapter
 from shadow_slave_monitor.timeutil import iso_now, parse_iso_datetime
 from shadow_slave_monitor.emergency import EMERGENCY_SITES, emergency_evidence_url, valid_checkpoint
 
 DISABLED_IN_REVISION_10 = frozenset({"Chikari", "SSNovel"})
-VALID_MODES = {"watch_webnovel", "watch_free_sites"}
+VALID_MODES = {"watch_public_sites", "watch_webnovel", "watch_free_sites"}
 LEGACY_TIMING_FIELDS = {"last_webnovel_check", "webnovel_skip_count"}
 # Immutable reference for the previous monitor schema. Read data from Git;
 # never import or execute historical Python code.
@@ -44,6 +45,10 @@ MONITOR_STATE_FIELDS = {
     "webnovel_success_cycle",
     "emergency_last_check_ok",
     "emergency_provenance",
+    "public_provenance",
+    "public_checkpoint",
+    "public_cycle",
+    "public_scan_health",
     "updated_at",
 }
 
@@ -64,23 +69,15 @@ def initial_watchdog_state() -> dict[str, Any]:
     return {key: None for key in sorted(WATCHDOG_STATE_FIELDS)}
 
 def validate_source_config() -> None:
-    expected = {
-        "Chikari": False,
-        "Telegram": True,
-        "Novel Buddy": True,
-        "ShadowSlave.Space": True,
-        "FreeWebNovel": True,
-        "Novel Phoenix": False,
-        "NovelPing": False,
-        "SSNovel": False,
-        "NovelFull": True,
-        "ReadNovelFull": True,
-        "FreeWebNovel.net": True,
-        "Rentry": True,
-    }
-    actual = {site.name: site.enabled for site in PUBLIC_SITES}
-    if actual != expected:
-        raise StateError("configured public source list or enabled statuses are invalid")
+    names = set()
+    for site in PUBLIC_SITES:
+        parsed = urlparse(site.url)
+        if (not site.name or site.name in names or "," in site.name or type(site.enabled) is not bool
+                or parsed.scheme != "https" or parsed.netloc not in site.allowed_hosts
+                or site.enabled and site.name in {"Novel Phoenix", "NovelPing", "Chikari", "SSNovel", "WebNovel"}):
+            raise StateError("configured public source list or enabled statuses are invalid")
+        names.add(site.name)
+
 
 def validate_watchdog_state(data: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(data, dict):
@@ -233,6 +230,10 @@ def initial_state() -> dict[str, Any]:
         "webnovel_success_cycle": None,
         "emergency_last_check_ok": None,
         "emergency_provenance": None,
+        "public_provenance": None,
+        "public_checkpoint": None,
+        "public_cycle": None,
+        "public_scan_health": None,
         "updated_at": None,
     }
 
@@ -299,6 +300,17 @@ def validate_pending(pending: Any, latest_seen: int | None) -> dict[str, Any] | 
         migrated["emergency_provenance"] = copy.deepcopy(pending["emergency_provenance"])
         if pending.get("sources") != migrated["sources"]:
             raise StateError("invalid pending emergency sources")
+    if "public_provenance" in pending:
+        proof = pending["public_provenance"]
+        if ("emergency_provenance" in pending or latest_seen is None
+                or not valid_provenance(proof, latest, migrated["title"], migrated["url"])
+                or proof["baseline"] is None or proof["baseline"] < latest_seen
+                or pending.get("sources") != list(dict.fromkeys(row["source"] for row in proof["evidence"]))):
+            raise StateError("pending public release disagrees with its evidence")
+        link = migrated.get("first_chapter_link")
+        if link and not any(all(row[k] == value for k, value in link.items()) for row in proof["evidence"]):
+            raise StateError("pending reading link has no matching publication evidence")
+        migrated["public_provenance"] = copy.deepcopy(proof)
     return migrated
 
 def validate_emergency_state(state: dict[str, Any]) -> None:
@@ -313,7 +325,8 @@ def validate_emergency_state(state: dict[str, Any]) -> None:
         if value is not None and (type(value) is not int or not 0 <= value <= MAX_WEBNOVEL_CYCLE):
             raise StateError(f"{name} must be a bounded cycle integer or null")
     if failures and (cycle is None or state["mode"] != "watch_webnovel"
-                     or state["latest_seen"] is None or state["latest_webnovel"] is None):
+                     or state["latest_seen"] is None
+                     or state["latest_webnovel"] is None and not state["public_provenance"]):
         raise StateError("WebNovel failure history requires an initialized authoritative monitoring phase")
     if failures and success_cycle is not None and success_cycle >= cycle:
         raise StateError("a successful cycle cannot retain consecutive failure history from that cycle or earlier")
@@ -331,10 +344,25 @@ def _validate_notification_provenance(state: dict[str, Any]) -> None:
     seen, official = state["latest_seen"], state["latest_webnovel"]
     pending = state["pending_notification"]
     historical = state["emergency_provenance"]
-    if seen is not None and official is None:
+    public = state["public_provenance"]
+    covered = False
+    if public is not None:
+        if not isinstance(public, dict) or seen is None:
+            raise StateError("public evidence requires initialized public history")
+        try:
+            number, title, url = endpoint(public["evidence"])
+            covered = number == seen
+            if number > seen or not valid_provenance(
+                public, number, state["latest_title"] if covered else title,
+                state["latest_url"] if covered else url,
+            ):
+                raise StateError("invalid delivered public evidence")
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            raise StateError("malformed public release evidence") from exc
+    if seen is not None and official is None and public is None:
         raise StateError("notified chapter history requires a confirmed authoritative baseline")
     if historical is not None:
-        if seen is None or official is None or not isinstance(historical, dict):
+        if seen is None or official is None and public is None or not isinstance(historical, dict):
             raise StateError("emergency provenance requires initialized chapter history")
         # Older writers could overwrite the only delivered evidence on a failed
         # later delivery. Preserve the actual covering record and its limitation.
@@ -359,9 +387,9 @@ def _validate_notification_provenance(state: dict[str, Any]) -> None:
                         or pending["url"] != source_url or pending["previous_seen"] != seen):
                     raise StateError("legacy emergency pending attribution disagrees with its evidence")
                 pending["emergency_provenance"] = record
-            elif number > official:
+            elif official is None or number > official:
                 raise StateError("superseded historical evidence exceeds authority")
-            if seen > official:
+            if official is None or seen > official:
                 if state["latest_url"] != source_url:
                     raise StateError("legacy emergency delivery has the wrong source URL")
                 historical["legacy_delivered_chapter"] = seen
@@ -371,17 +399,24 @@ def _validate_notification_provenance(state: dict[str, Any]) -> None:
             raise StateError("delivered evidence exceeds delivered history")
         elif number == seen and state["latest_url"] != source_url:
             raise StateError("delivered emergency URL disagrees with its evidence")
-    if seen is not None and official is not None and seen > official:
+    if seen is not None and (official is None or seen > official) and not covered:
         if (not historical or historical.get("legacy_delivered_chapter", historical["chapter"]) != seen
                 or state["latest_url"] != EMERGENCY_SITES[historical["source"]].url):
             raise StateError("latest_seen beyond authority requires emergency notification provenance")
+    if pending and "public_provenance" in pending:
+        proof = pending["public_provenance"]
+        if proof["baseline"] > max(seen, official or 0) and "prior_emergency" not in proof:
+            raise StateError("pending public advance has no trusted starting point")
     if pending and "emergency_provenance" in pending:
         record = pending["emergency_provenance"]
         source_url = _emergency_record_url(record)
-        if (official is None or seen is None or record["chapter"] != pending["latest_pending_chapter"]
+        if (official is None and not public or seen is None or record["chapter"] != pending["latest_pending_chapter"]
                 or pending["url"] != source_url or pending["sources"] != [record["source"]]):
             raise StateError("pending emergency notification disagrees with its evidence")
-    elif pending and official is not None and pending["latest_pending_chapter"] > official:
+    elif pending and "public_provenance" not in pending and (
+        official is not None and pending["latest_pending_chapter"] > official
+        or official is None and (covered or state["mode"] == "watch_public_sites")
+    ):
         raise StateError("pending chapter beyond authority requires emergency notification provenance")
 
 
@@ -412,7 +447,17 @@ def validate_state(data: dict[str, Any]) -> dict[str, Any]:
     target = valid_chapter(state.get("target_chapter"), allow_none=True)
     mode = state.get("mode")
     if mode not in VALID_MODES:
-        raise StateError("mode must be watch_webnovel or watch_free_sites")
+        raise StateError("invalid monitoring mode")
+    cycle, health = state["public_cycle"], state["public_scan_health"]
+    if ((cycle is None) != (health is None)
+            or cycle is not None and (type(cycle) is not int or not 0 <= cycle <= MAX_WEBNOVEL_CYCLE
+                                      or health not in ("healthy", "degraded", "failed")
+                                      or latest_seen is None and health != "failed")):
+        raise StateError("invalid public scan history")
+    if mode == "watch_public_sites" and any(state[key] is not None for key in (
+        "target_chapter", "target_title", "target_url", "webnovel_failure_cycle", "emergency_last_check_ok",
+    )):
+        raise StateError("public monitoring cannot have an active authority target or outage")
     if mode == "watch_free_sites" and target is None:
         raise StateError("target_chapter is required in watch_free_sites mode")
     if target is not None and latest_webnovel is not None and target > latest_webnovel:
@@ -426,6 +471,19 @@ def validate_state(data: dict[str, Any]) -> dict[str, Any]:
     state["target_chapter"] = target
     state["pending_notification"] = validate_pending(state.get("pending_notification"), latest_seen)
     validate_emergency_state(state)
+    checkpoint = state["public_checkpoint"]
+    pending = state["pending_notification"]
+    known = pending["latest_pending_chapter"] if pending else latest_seen
+    if checkpoint is not None and (not isinstance(checkpoint, dict)
+            or not valid_checkpoint(checkpoint, checkpoint.get("chapter"))
+            or known is None or checkpoint["chapter"] > known):
+        raise StateError("invalid retained public checkpoint")
+    for history in (state, pending or {}):
+        proof = history.get("public_provenance") or {}
+        for item in proof.get("evidence", []):
+            if "checkpoint" in item and (not checkpoint or checkpoint["chapter"] < item["chapter"]
+                    or checkpoint["chapter"] == item["chapter"] and checkpoint != item["checkpoint"]):
+                raise StateError("retained checkpoint disagrees with public release evidence")
     # Absence denotes the legacy schema; do not let initial_state's current
     # default hide that one-time migration signal.
     has_revision = "public_source_failure_revision" in data

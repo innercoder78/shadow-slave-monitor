@@ -1,5 +1,10 @@
 # Target-only publication verification
 
+The [public policy](public-monitoring.md) uses bounded consecutive discovery
+from the delivered or pending baseline. It retains the publication checks below.
+The target and suppression rules in this document describe the dormant
+authoritative policy.
+
 An existing predictable URL is not publication evidence. The paid catalog still
 supplies the target number; the target-only public source never scans ahead.
 

@@ -1,5 +1,10 @@
 # Targeted public source verification
 
+In [public mode](public-monitoring.md), the consecutive discovery algorithm
+described below runs every cycle alongside the other sources. It uses the last
+trusted public baseline and any matching checkpoint. The following target-only
+behavior applies to the retained authoritative policy.
+
 Rentry is **enabled** and remains last in source priority order. Its configured general
 notification URL is `https://rentry.co/`, with allowed host `rentry.co`.
 Ordinary discovery requests `https://rentry.co/{N}ss` for a WebNovel-confirmed

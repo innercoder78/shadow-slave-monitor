@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       force_webnovel_check:
-        description: "Force a WebNovel check even outside the scheduled UTC check window"
+        description: "Force an off-window official check only under the authoritative policy"
         required: false
         default: false
         type: boolean
@@ -61,7 +61,7 @@ jobs:
           metadata = {
               "artifact_type": "monitor",
               "state_file": "state/state.json",
-              "base_sha256": hashlib.sha256(state_path.read_bytes()).hexdigest(),
+              "base_sha256": hashlib.sha256(state_path.read_bytes() if state_path.exists() else b"").hexdigest(),
               "checkout_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
               "workflow_run_id": os.environ["GITHUB_RUN_ID"],
               "workflow_run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],

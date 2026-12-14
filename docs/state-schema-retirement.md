@@ -1,5 +1,9 @@
 # State schema retirement
 
+The following historical migrations run before [public mode migration](public-monitoring.md).
+Existing emergency evidence and delivery history remain subject to validation.
+The operating policy transition separately clears active targets and outage counters.
+
 The active schema no longer contains chapter-navigation cursors. A one-time
 migration validates the previous inventory against an immutable Git revision,
 then removes only the retired inventory entry's cursor and failure counter.

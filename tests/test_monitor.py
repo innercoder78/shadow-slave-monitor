@@ -50,7 +50,8 @@ def run_main_with_state(state: dict, *, first: bool = False, allow_system_exit: 
         p.start()
     try:
         try:
-            monitor.main()
+            with patch.object(monitor.config, "OPERATING_POLICY", monitor.config.OperatingPolicy.AUTHORITATIVE):
+                monitor.main()
         except SystemExit:
             if not allow_system_exit:
                 raise

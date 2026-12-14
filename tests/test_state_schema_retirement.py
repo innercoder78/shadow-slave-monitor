@@ -72,6 +72,8 @@ class StateSchemaRetirementTests(unittest.TestCase):
         if state["public_source_failure_revision"] == 10:
             expected["public_source_failures"].pop("Novel Buddy", None)
         expected["public_source_failure_revision"] = PUBLIC_SOURCE_PARSER_REVISION
+        for key in ("public_provenance", "public_cycle", "public_scan_health", "public_checkpoint"):
+            expected.setdefault(key, None)
         self.assertEqual(validate_state(state), expected)
         self.assertEqual(path.read_bytes(), before)
 
@@ -83,6 +85,8 @@ class StateSchemaRetirementTests(unittest.TestCase):
         expected = copy.deepcopy(historical)
         del expected["source_positions"]
         expected["public_source_failure_revision"] = PUBLIC_SOURCE_PARSER_REVISION
+        for key in ("public_provenance", "public_cycle", "public_scan_health", "public_checkpoint"):
+            expected.setdefault(key, None)
         self.assertEqual(validate_state(historical), expected)
         self.assertEqual(json.loads(raw), historical)
 
@@ -162,7 +166,8 @@ class StateSchemaRetirementTests(unittest.TestCase):
              patch.object(monitor, "webnovel_due", return_value=False), \
              patch.object(monitor, "save_state") as save, \
              patch.object(monitor, "send_new_chapter") as send, patch.object(monitor, "write_result"):
-            monitor.main()
+            with patch.object(monitor.config, "OPERATING_POLICY", monitor.config.OperatingPolicy.AUTHORITATIVE):
+                monitor.main()
         save.assert_not_called()
         send.assert_not_called()
         self.assertEqual(state, original)
@@ -192,10 +197,12 @@ class StateSchemaRetirementTests(unittest.TestCase):
                      patch.object(state_manager, "iso_now", return_value=state["updated_at"]), \
                      patch.object(monitor, "webnovel_due", return_value=False), \
                      patch.object(monitor, "send_new_chapter") as send, patch.object(monitor, "write_result"):
-                    monitor.main()
+                    with patch.object(monitor.config, "OPERATING_POLICY", monitor.config.OperatingPolicy.AUTHORITATIVE):
+                        monitor.main()
                     save.assert_called_once()
                     self.assertEqual(json.loads(path.read_text(encoding="utf-8")), expected)
-                    monitor.main()
+                    with patch.object(monitor.config, "OPERATING_POLICY", monitor.config.OperatingPolicy.AUTHORITATIVE):
+                        monitor.main()
                     save.assert_called_once()
                     send.assert_not_called()
 

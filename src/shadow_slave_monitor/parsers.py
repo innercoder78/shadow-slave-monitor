@@ -17,6 +17,7 @@ import requests
 
 from shadow_slave_monitor.config import MAX_CHAPTER, MIN_CHAPTER, TITLE_MAX_LENGTH, WEBNOVEL_CATALOG_URL, PUBLIC_SITES, SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT, SourceConfig
 from shadow_slave_monitor.http_client import HttpFetchError, fetch_html, fetch_json, safe_exception_category
+from shadow_slave_monitor.public_evidence import title_key, valid_evidence
 from shadow_slave_monitor.models import ChapterReport, VerifiedEmergencyReport
 from shadow_slave_monitor.emergency import RENTRY_EMERGENCY_LIMIT, valid_checkpoint, telegram_emergency_evidence_url
 from shadow_slave_monitor.diagnostics import HtmlDocument, ResponseMetadata, bounded_counters, challenge_suspected, diagnostic_summary, parser_code
@@ -1391,7 +1392,7 @@ def parse_novelfull_candidates(
                                              {"novelfull.com", "www.novelfull.com"},
                                              expected_chapter, expected_title,
                                              previous_chapter, previous_title))
-        if (first_chapter == expected_chapter and predecessor
+        if (expected_chapter is not None and first_chapter == expected_chapter and predecessor
                 and predecessor.chapter == expected_chapter - 1):
             return [ChapterReport("", expected_chapter, first[0], first[1]), *candidates]
     return []
@@ -1514,7 +1515,7 @@ def parse_freewebnovel_net_candidates(
                                          {"freewebnovel.net", "www.freewebnovel.net"},
                                          expected_chapter, expected_title,
                                          previous_chapter, previous_title))
-    if (first_chapter != expected_chapter or not predecessor
+    if (expected_chapter is None or first_chapter != expected_chapter or not predecessor
             or predecessor.chapter != expected_chapter - 1):
         return []
     return [ChapterReport("", expected_chapter, first[0], first[1]), *found.values()]
@@ -1666,6 +1667,20 @@ def check_telegram_emergency_reports(site: SourceConfig, baseline: int) -> list[
 
     if site.name != "Telegram" or not site.enabled or chapter_validity_category(baseline) is not None:
         raise ParseError("chapter_data_invalid")
+    reports = numbered_telegram_reports(site)
+    numbers = {report.chapter for report in reports}
+    highest = max(numbers)
+    if (highest - baseline > SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT
+            and not set(range(baseline + 1, highest + 1)).issubset(numbers)):
+        raise ParseError("chapter_candidates_ambiguous")
+    return reports
+
+
+@_with_response_diagnostics
+def numbered_telegram_reports(site: SourceConfig) -> list[ChapterReport]:
+    """Verify independently numbered posts without inferring a release target."""
+    if site.name != "Telegram" or not site.enabled:
+        raise ParseError("chapter_data_invalid")
     soup = BeautifulSoup(_fetch_source_html(site), "html.parser")
     if challenge_suspected(soup):
         raise ParseError("chapter_data_missing")
@@ -1709,7 +1724,7 @@ def check_telegram_emergency_reports(site: SourceConfig, baseline: int) -> list[
             if not re.search(r"/[0-9]+-", unquote(href)) and label is None:
                 continue
             report = parse_telegram_telegra_link(href)
-            if report is None or not telegram_emergency_evidence_url(href, report.chapter, site.url):
+            if report is None or not telegram_emergency_evidence_url(anchor["href"], report.chapter, site.url):
                 raise ParseError("chapter_data_invalid")
             if label and (label[0] != report.chapter or
                           (label[1] and _normalized_title(label[1]) != _normalized_title(report.title))):
@@ -1745,10 +1760,6 @@ def check_telegram_emergency_reports(site: SourceConfig, baseline: int) -> list[
                 reports[report.chapter] = report
     if not reports:
         raise ParseError("chapter_data_missing")
-    highest = max(reports)
-    if (highest - baseline > SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT
-            and not set(range(baseline + 1, highest + 1)).issubset(reports)):
-        raise ParseError("chapter_candidates_ambiguous")
     return [ChapterReport("Telegram", report.chapter, report.title, report.url,
                           "Telegram:emergency_numbered_evidence") for report in reports.values()]
 
@@ -2410,7 +2421,7 @@ def check_rentry_emergency(
         except (ParseError, requests.RequestException, HttpFetchError) as exc:
             if not verified:
                 raise
-            logging.warning("Emergency scan stopped at chapter %d. %s", number, diagnostic_summary(site, exc))
+            logging.warning("Consecutive scan stopped at chapter %d. %s", number, diagnostic_summary(site, exc))
             break
         verified.append(VerifiedEmergencyReport(site.name, number, page.title, url, "Rentry:emergency_verified",
                                                 checkpoint=page.checkpoint(anchor)))
@@ -2418,11 +2429,50 @@ def check_rentry_emergency(
     return verified
 
 
+def _public_listing_candidates(site, soup, candidates, baseline, baseline_title):
+    """Apply public-only bounds before choosing an endpoint or fetching a detail page."""
+    accepted = []
+    veto = set()
+    titles = {}
+    for report in candidates:
+        if baseline is not None and report.chapter > baseline + SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT:
+            continue
+        if not valid_evidence(dict(source=site.name, chapter=report.chapter, url=report.url, title=report.title)):
+            # An exact known title can establish an unchanged listing only.
+            if not (report.chapter == baseline and report.title
+                    and _normalized_title(report.title) == _normalized_title(baseline_title)
+                    and parse_chapter_from_href(report.url) is None and _safe_success_url(site, report)):
+                continue
+        if report.title:
+            titles.setdefault(report.chapter, set()).add(title_key(report.title))
+        accepted.append(report)
+    by_url = {report.url: report.chapter for report in accepted}
+    for anchor in soup.find_all("a", href=True):
+        href = anchor["href"]
+        try:
+            chapter = by_url.get(urljoin(site.url, href))
+        except ValueError:
+            continue
+        if chapter is None:
+            continue
+        label = anchor.get_text(" ", strip=True)
+        if site.name in {"NovelFull", "ReadNovelFull", "FreeWebNovel.net"}:
+            parsed = parse_chapter_text(label)
+            if parsed and parsed[1] and not is_non_chapter_title(parsed[1]):
+                titles.setdefault(chapter, set()).add(title_key(parsed[1]))
+        if (re.search(r"[?#%\\\s]", href) or "/../" in href or "/./" in href
+                or any(int(n) != chapter for n in re.findall(
+                    r"\b(?:Chapter|Ch\.)\s*([0-9]{1,5})\b", label, re.I))):
+            veto.add(chapter)
+    return [r for r in accepted if r.chapter not in veto and len(titles.get(r.chapter, ())) <= 1]
+
+
 @_with_response_diagnostics
 def check_public_site(
     site: SourceConfig,
     expected_chapter: int | None = None, expected_title: str | None = None,
     previous_chapter: int | None = None, previous_title: str | None = None,
+    *, public_scan: bool = False,
 ) -> ChapterReport | None:
     if not site.enabled or not any(source.name == site.name and source.enabled for source in PUBLIC_SITES):
         raise ParseError("public source is disabled or unconfigured")
@@ -2440,6 +2490,15 @@ def check_public_site(
     if chikari_api:
         raw_candidates = _chikari_api_candidates(site)
     candidates = filter_public_candidates(raw_candidates, site.name)
+    if public_scan:
+        if challenge_suspected(soup):
+            raise ParseError("chapter_data_missing")
+        for heading in soup.find_all("h1"):
+            label = heading.get_text(" ", strip=True)
+            if (_inactive_visible(heading) and label and not re.search(r"\bShadow\s*Slave\b", label, re.I)
+                    and not re.fullmatch(r"(?:Latest )?Chapters?", label, re.I)):
+                raise ParseError("series_identity_mismatch")
+        candidates = _public_listing_candidates(site, soup, candidates, previous_chapter, previous_title)
 
     if not candidates:
         counters = {"challenge_indicators": int(challenge_suspected(soup)),
@@ -2468,8 +2527,10 @@ def check_public_site(
     if chikari_api:
         best = _verify_chikari_api_chapter(site, best)
     elif (site.name in {"Novel Buddy", "NovelFull", "ReadNovelFull", "FreeWebNovel.net"}
-          and expected_chapter is not None and best.chapter == expected_chapter
-          and best.title and _normalized_title(best.title) == _normalized_title(expected_title)
+          and best.title and (
+              best.chapter == expected_chapter and _normalized_title(best.title) == _normalized_title(expected_title)
+              or public_scan and best.chapter == previous_chapter
+              and _normalized_title(best.title) == _normalized_title(previous_title))
           and parse_chapter_from_href(best.url) is None):
         page_html = _fetch_source_html(site, best.url)
         if site.name == "Novel Buddy":
@@ -2481,8 +2542,16 @@ def check_public_site(
     report = ChapterReport(site.name, best.chapter, best.title, best.url, strategy)
     if report.source == "ShadowSlave.Space" and report.title is None:
         try:
-            title = parse_shadowslave_space_chapter_title(_fetch_source_html(site, report.url), report.chapter)
+            detail = _fetch_source_html(site, report.url)
+            if public_scan:
+                for heading in BeautifulSoup(detail, "html.parser").find_all(["h1", "h2", "title"]):
+                    label = parse_chapter_text(heading.get_text(" ", strip=True))
+                    if label and label[0] != report.chapter:
+                        raise ReadingDestinationConflict("chapter_heading_conflict")
+            title = parse_shadowslave_space_chapter_title(detail, report.chapter)
             report = ChapterReport(report.source, report.chapter, title, report.url, report.strategy)
+        except ReadingDestinationConflict:
+            raise
         except Exception as exc:
             logging.warning(
                 "ShadowSlave.Space title enrichment failed safely: category=%s type=%s",

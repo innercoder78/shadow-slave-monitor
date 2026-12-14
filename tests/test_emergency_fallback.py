@@ -199,7 +199,8 @@ class EmergencyMonitorTests(unittest.TestCase):
                 for minute in (0, 5, 10, 15):
                     with patch.object(monitor, "utc_now", return_value=START + timedelta(minutes=minute)), \
                          self.assertRaisesRegex(SystemExit, "2"):
-                        monitor.main()
+                        with patch.object(monitor.config, "OPERATING_POLICY", monitor.config.OperatingPolicy.AUTHORITATIVE):
+                            monitor.main()
             self.assertEqual(saved.call_count, 1)
             self.assertEqual(load_state(path)[0]["webnovel_failures"], 1)
 
@@ -290,7 +291,8 @@ class EmergencyMonitorTests(unittest.TestCase):
                  patch.dict(monitor.os.environ, {"SHADOW_SLAVE_FORCE_WEBNOVEL_CHECK": "false"}):
                 for minute in (0, 5, 10, 15, 20, 25):
                     with patch.object(monitor, "utc_now", return_value=START + timedelta(minutes=minute)):
-                        monitor.main()
+                        with patch.object(monitor.config, "OPERATING_POLICY", monitor.config.OperatingPolicy.AUTHORITATIVE):
+                            monitor.main()
             self.assertEqual(saved.call_count, 2)
             self.assertEqual(self.official.call_count, 4)
 

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import requests
 
+from shadow_slave_monitor import public_scan
 from shadow_slave_monitor.config import PUBLIC_SITES, STATE_PATH
 from shadow_slave_monitor.diagnostics import diagnostic_summary
 from shadow_slave_monitor.http_client import HttpFetchError
@@ -27,6 +28,17 @@ def diagnose_source(name: str, *, state_path: Path = STATE_PATH) -> int:
         return 2
     expected = parse_int(state.get("target_chapter")) if state.get("mode") == "watch_free_sites" else None
     try:
+        if state["mode"] == "watch_public_sites":
+            baseline = public_scan.Baseline.from_state(state)
+            rows = public_scan.check_source(site, baseline)
+            if not rows:
+                code = "TARGET_NOT_AVAILABLE" if site.name == "Rentry" else "SOURCE_OK"
+                logging.info("Diagnostic outcome: source=%r code=%s stage=complete", site.name, code)
+                return 0
+            latest = max(row["chapter"] for row in rows)
+            logging.info("Diagnostic outcome: source=%r code=SOURCE_OK stage=complete chapter=%s",
+                         site.name, latest)
+            return 0
         report = check_public_site(
             site, expected, state.get("target_title") if expected is not None else None,
             parse_int(state.get("latest_seen")) if expected is not None else None,

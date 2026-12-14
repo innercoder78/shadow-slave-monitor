@@ -15,7 +15,8 @@ from typing import Any, Literal
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from shadow_slave_monitor.state_manager import StateError, atomic_write_json, retire_legacy_navigation, validate_state, validate_watchdog_state  # noqa: E402
+from shadow_slave_monitor.state_manager import StateError, initial_state, atomic_write_json, retire_legacy_navigation, validate_state, validate_watchdog_state  # noqa: E402
+from shadow_slave_monitor.config import SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT  # noqa: E402
 from shadow_slave_monitor.timeutil import parse_iso_datetime  # noqa: E402
 
 ARTIFACT_STATE_MAP = {
@@ -40,7 +41,7 @@ METADATA_FIELDS = {
 HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 GIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$")
 POSITIVE_INT_RE = re.compile(r"^[1-9][0-9]*$")
-MONITOR_RESULTS = {"healthy", "degraded", "failed"}
+MONITOR_RESULTS = {"healthy", "degraded", "failed", "skipped"}
 WATCHDOG_STATUSES = {
     "ok",
     "fresh",
@@ -212,12 +213,14 @@ def monitor_artifact_superseded(current: dict[str, Any], artifact: dict[str, Any
     # transitions, including recovery at the same confirmed chapter.
     for key, default in (("webnovel_failures", 0), ("webnovel_failure_cycle", None),
                          ("webnovel_success_cycle", None),
+                         ("public_cycle", None), ("public_scan_health", None),
+                         ("public_checkpoint", None), ("public_provenance", None),
                          ("emergency_last_check_ok", None), ("emergency_provenance", None)):
         if current.get(key, default) != artifact.get(key, default):
             return False
     current_pending = current.get("pending_notification") or {}
     artifact_pending = artifact.get("pending_notification") or {}
-    for key in ("emergency_provenance", "first_chapter_link"):
+    for key in ("emergency_provenance", "public_provenance", "first_chapter_link"):
         if current_pending.get(key) != artifact_pending.get(key):
             return False
     cur_seen = current.get("latest_seen") or 0
@@ -330,17 +333,18 @@ def changed_entries() -> list[tuple[str, str]]:
     return entries
 
 
-def permitted_state_change_entries(state_file: str) -> list[tuple[str, str]]:
+def permitted_state_change_entries(state_file: str, *, creating: bool = False) -> list[tuple[str, str]]:
     entries = changed_entries()
-    invalid = [(status, path) for status, path in entries if path != state_file or status not in {" M", "M ", "MM"}]
+    allowed = {"??", "A "} if creating else {" M", "M ", "MM"}
+    invalid = [(status, path) for status, path in entries if path != state_file or status not in allowed]
     if invalid:
         formatted = [f"{status} {path}" for status, path in invalid]
         raise SystemExit(f"unexpected changed, deleted, renamed, or untracked paths: {formatted}")
     return entries
 
 
-def assert_only_permitted_state_changed(state_file: str, *, allow_clean: bool = False) -> None:
-    entries = permitted_state_change_entries(state_file)
+def assert_only_permitted_state_changed(state_file: str, *, allow_clean: bool = False, creating: bool = False) -> None:
+    entries = permitted_state_change_entries(state_file, creating=creating)
     if allow_clean and not entries:
         return
     if not allow_clean and not entries:
@@ -369,10 +373,25 @@ def fetch_and_reset_main() -> None:
 
 
 def classify_artifact(state_file: str, current_path: Path, current_state: dict[str, Any], artifact_state_path: Path, artifact_state: dict[str, Any], metadata: dict[str, str]) -> Classification:
+    if state_file == "state/state.json" and not current_path.exists():
+        return "applicable" if metadata["base_sha256"] == hashlib.sha256(b"").hexdigest() else "conflicting"
     current_hash = sha256_file(current_path)
     artifact_hash = sha256_file(artifact_state_path)
     base_hash = metadata["base_sha256"]
     if current_hash == base_hash:
+        if state_file == "state/state.json" and artifact_state.get("mode") == "watch_public_sites":
+            old_cycle = current_state.get("public_cycle")
+            new_cycle = artifact_state.get("public_cycle")
+            delivered = current_state.get("latest_seen")
+            baseline = pending_range(current_state)[1] or delivered
+            latest = pending_range(artifact_state)[1] or artifact_state.get("latest_seen")
+            if (old_cycle is not None and (new_cycle is None or new_cycle < old_cycle)
+                    or (artifact_state.get("latest_seen") or 0) < (delivered or 0)
+                    or (latest or 0) < (baseline or 0)
+                    or baseline and latest > baseline + SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT
+                    or any(current_state.get(key) != artifact_state.get(key)
+                           for key in ("latest_webnovel", "latest_webnovel_title"))):
+                return "conflicting"
         return "applicable"
     if artifact_hash == base_hash or artifact_superseded(state_file, current_state, artifact_state):
         return "superseded"
@@ -381,12 +400,13 @@ def classify_artifact(state_file: str, current_path: Path, current_state: dict[s
 
 def apply_state_artifact(state_file: str, artifact_state: dict[str, Any]) -> bool:
     destination = Path(state_file)
-    if load_json_object(destination) == artifact_state:
+    creating = state_file == "state/state.json" and not destination.exists()
+    if not creating and load_json_object(destination) == artifact_state:
         print("Permitted state file unchanged.")
         return False
     atomic_write_json(destination, artifact_state)
     validate_state_file(destination, state_file)
-    if not permitted_state_change_entries(state_file):
+    if not permitted_state_change_entries(state_file, creating=creating):
         print("Permitted state file unchanged.")
         return False
     return True
@@ -397,8 +417,8 @@ def configure_git_identity() -> None:
     run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"])
 
 
-def commit_state_file(state_file: str) -> bool:
-    assert_only_permitted_state_changed(state_file)
+def commit_state_file(state_file: str, *, creating: bool = False) -> bool:
+    assert_only_permitted_state_changed(state_file, creating=creating)
     run(["git", "add", "--", state_file])
     if run(["git", "diff", "--cached", "--quiet", "--", state_file], check=False).returncode == 0:
         print("Permitted state file unchanged.")
@@ -414,7 +434,8 @@ def persist_with_retries(artifact_dir: Path, state_file: str) -> None:
     for attempt in range(1, MAX_PUSH_ATTEMPTS + 1):
         fetch_and_reset_main()
         current_path = Path(state_file)
-        current_state = validate_state_file(current_path, state_file)
+        creating = state_file == "state/state.json" and not current_path.exists()
+        current_state = initial_state() if creating else validate_state_file(current_path, state_file)
         validate_artifact_boundary(artifact_dir, state_file)
         classification = classify_artifact(state_file, current_path, current_state, artifact_state_path, artifact_state, metadata)
         if classification == "superseded":
@@ -429,7 +450,7 @@ def persist_with_retries(artifact_dir: Path, state_file: str) -> None:
             raise SystemExit(f"stale {state_file} artifact conflicts with current repository state; refusing overwrite")
         if not apply_state_artifact(state_file, artifact_state):
             return
-        if not commit_state_file(state_file):
+        if not commit_state_file(state_file, creating=creating):
             return
         assert_only_permitted_state_changed(state_file, allow_clean=True)
         push = run(["git", "push", "origin", "HEAD:main"], check=False)

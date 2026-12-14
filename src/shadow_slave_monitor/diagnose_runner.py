@@ -23,6 +23,7 @@ from shadow_slave_monitor.diagnostics import HTTP_POLICY_CODES, HtmlDocument, ch
 from shadow_slave_monitor.emergency import telegram_emergency_evidence_url
 from shadow_slave_monitor.http_client import HttpFetchError
 from shadow_slave_monitor.models import ChapterReport
+from shadow_slave_monitor.public_scan import Baseline
 from shadow_slave_monitor.state_manager import StateError, validate_state
 
 
@@ -164,8 +165,7 @@ def _baseline_snapshot(state_path: Path) -> tuple[int, str]:
     latest = state["latest_seen"]
     if parsers.chapter_validity_category(latest) is not None:
         raise StateError("snapshot_has_no_confirmed_baseline")
-    pending = state["pending_notification"]
-    baseline = max(latest, pending["latest_pending_chapter"] if pending else 0)
+    baseline = Baseline.from_state(state).chapter
     return baseline, hashlib.sha256(raw).hexdigest()
 
 
