@@ -12,11 +12,28 @@ on:
           - core
           - inactive_sources
           - webnovel_access
+          - public_release_evidence
       reference_chapter:
         description: Optional independently confirmed chapter for inactive-mode jump checks
         type: string
         required: false
         default: ""
+      historical_chapter:
+        description: Optional public evidence historical chapter
+        type: string
+        required: false
+      historical_title:
+        description: Optional public evidence historical title
+        type: string
+        required: false
+      target_chapter:
+        description: Optional public evidence target chapter
+        type: string
+        required: false
+      target_title:
+        description: Optional public evidence target title
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -40,13 +57,13 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Python
-        if: inputs.diagnostic_mode != 'webnovel_access'
+        if: inputs.diagnostic_mode != 'webnovel_access' && inputs.diagnostic_mode != 'public_release_evidence'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
 
       - name: Set up identical Python for endpoint comparison
-        if: inputs.diagnostic_mode == 'webnovel_access'
+        if: inputs.diagnostic_mode == 'webnovel_access' || inputs.diagnostic_mode == 'public_release_evidence'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12.14"
@@ -62,4 +79,8 @@ jobs:
           DIAGNOSTIC_CHECKOUT_SHA: ${{ github.sha }}
           DIAGNOSTIC_MODE: ${{ inputs.diagnostic_mode }}
           DIAGNOSTIC_REFERENCE_CHAPTER: ${{ inputs.reference_chapter }}
+          DIAGNOSTIC_HISTORICAL_CHAPTER: ${{ inputs.historical_chapter }}
+          DIAGNOSTIC_HISTORICAL_TITLE: ${{ inputs.historical_title }}
+          DIAGNOSTIC_TARGET_CHAPTER: ${{ inputs.target_chapter }}
+          DIAGNOSTIC_TARGET_TITLE: ${{ inputs.target_title }}
         run: python -m shadow_slave_monitor.diagnose_runner
