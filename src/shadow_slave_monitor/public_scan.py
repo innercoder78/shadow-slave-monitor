@@ -39,7 +39,16 @@ class Baseline:
         return cls(number, title, saved, pending["first_pending_chapter"] if pending else None)
 
 
-def check_source(site: SourceConfig, baseline: Baseline) -> list[dict]:
+class _DisputedOnly(parsers.ParseError):
+    """A standalone check has no publishable result, but peers need the disputes."""
+
+    def __init__(self, result):
+        super().__init__("chapter_candidates_ambiguous")
+        self.result = result
+
+
+def check_source(site: SourceConfig, baseline: Baseline) -> list[dict] | dict:
+    """Keep disputes separate from publication, including across the JSON boundary."""
     if not site.enabled or SITES.get(site.name) != site:
         raise parsers.ParseError("chapter_data_invalid")
     if site.name == "Telegram":
@@ -49,10 +58,13 @@ def check_source(site: SourceConfig, baseline: Baseline) -> list[dict]:
             raise parsers.ParseError("chapter_data_missing")
         reports = parsers.check_rentry_emergency(
             site, baseline.chapter, baseline.title, dict(baseline.checkpoint) or None,
+            compare_pending=baseline.pending_first is not None,
         )
     else:
         reports = parsers.check_public_listing(site, baseline.chapter, baseline.title, baseline.pending_first)
-    evidence = []
+    evidence = {}
+    disputes = {}
+    predecessor = None
     for report in reports:
         if not isinstance(report, ChapterReport) or report.source != site.name:
             raise parsers.ParseError("chapter_data_invalid")
@@ -61,14 +73,32 @@ def check_source(site: SourceConfig, baseline: Baseline) -> list[dict]:
             item["checkpoint"] = report.checkpoint
         if not valid_evidence(item):
             raise parsers.ParseError("chapter_data_invalid")
-        evidence.append(item)
-    return evidence
+        if site.name == "Rentry" and report.strategy == "Rentry:predecessor":
+            predecessor = item
+            continue
+        previous = evidence.get(report.chapter)
+        if not previous or not previous["title"]:
+            evidence[report.chapter] = item
+        elif report.title and title_key(previous["title"]) != title_key(report.title):
+            disputes[report.chapter] = [previous, item]
+    rows = [row for number, row in evidence.items() if number not in disputes]
+    if predecessor:
+        return {"evidence": rows, "predecessor": predecessor}
+    if not disputes:
+        return rows
+    result = {"evidence": rows, "disputes": list(disputes.values())}
+    if not rows and baseline.pending_first is None:
+        raise _DisputedOnly(result)
+    return result
 
 
 def _worker(check, site, baseline, destination):
     try:
-        evidence = check(site, baseline)
-        destination.write_text(json.dumps(evidence), encoding="utf-8")
+        try:
+            result = check(site, baseline)
+        except _DisputedOnly as exc:
+            result = exc.result
+        destination.write_text(json.dumps(result), encoding="utf-8")
     except Exception as exc:
         logging.warning("Public check failed safely: %s", diagnostic_summary(site, exc))
 
@@ -110,6 +140,35 @@ def collect(sites, baseline, *, timeout=PUBLIC_SCAN_TIMEOUT_SECONDS, check=check
     return results
 
 
+def _comparison_titles(result, site, baseline, titles):
+    """Revalidate the underlying claims. Only their titles enter comparison."""
+    if not isinstance(result.get("evidence"), list):
+        return False
+    if site.name == "Rentry":
+        prior = result.get("predecessor")
+        if (set(result) == {"evidence", "predecessor"} and baseline.pending_first
+                and valid_evidence(prior) and prior["source"] == site.name
+                and prior["chapter"] == baseline.chapter and prior["title"]
+                and prior["checkpoint"]["anchor_type"] == "label"
+                and prior["checkpoint"]["anchor_chapter"] == baseline.chapter):
+            titles.setdefault(baseline.chapter, set()).add(title_key(prior["title"]))
+            return True
+        return False
+    if set(result) != {"evidence", "disputes"} or not isinstance(result["disputes"], list):
+        return False
+    for pair in result["disputes"]:
+        if (not isinstance(pair, list) or len(pair) != 2
+                or not all(valid_evidence(row) and row["source"] == site.name and row["title"] for row in pair)):
+            continue
+        number = pair[0]["chapter"]
+        keys = {title_key(row["title"]) for row in pair}
+        if (pair[1]["chapter"] != number or len(keys) != 2
+                or baseline.chapter and number > baseline.chapter + SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT):
+            continue
+        titles.setdefault(number, set()).update(keys)
+    return True
+
+
 def _reconcile_pending(pending, titles):
     """Hold only disputed coverage. Silence neither creates nor clears a dispute."""
     observed = set(titles)
@@ -142,6 +201,15 @@ def select(sites, baseline: Baseline, results: dict, result: RunResult, *, pendi
         titles[baseline.chapter] = {title_key(baseline.title)}
     for site in sites:
         rows = results.get(site.name)
+        if isinstance(rows, dict):
+            if not _comparison_titles(rows, site, baseline, titles):
+                failures.add(site.name)
+                continue
+            if "disputes" in rows or not rows["evidence"]:
+                failures.add(site.name)
+            rows = rows["evidence"]
+            if not rows:
+                continue  # Comparisons alone cannot count as an unchanged listing.
         if not isinstance(rows, list):
             failures.add(site.name)
             continue

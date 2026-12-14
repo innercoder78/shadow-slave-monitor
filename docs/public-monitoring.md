@@ -66,6 +66,15 @@ anchor needs a verified series label or a freshly verified predecessor matching
 the trusted baseline title. Without that evidence discovery fails closed.
 The monitor never moves a fingerprint to a different chapter.
 
+When two independently validated claims from one site disagree, the worker
+returns both claims separately from publishable chapters. The coordinator
+rechecks their source, URLs, numbers and titles. A dispute by itself cannot
+count as a healthy listing or appear in notification coverage. A fully
+verified, explicitly labeled predecessor can also flag a conflict with a
+pending title. It cannot authorize a successor through that conflict.
+A malformed post, ambiguous page, failed request or timeout cannot establish
+a dispute or clear a previous one.
+
 After collection, the coordinator compares full title words with case,
 spacing and punctuation normalized. Conflicting nonempty titles disqualify
 that chapter and dependent pages. Older releases are normal lag. The highest

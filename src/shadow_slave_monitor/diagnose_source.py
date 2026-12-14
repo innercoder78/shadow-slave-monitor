@@ -31,6 +31,12 @@ def diagnose_source(name: str, *, state_path: Path = STATE_PATH) -> int:
         if state["mode"] == "watch_public_sites":
             baseline = public_scan.Baseline.from_state(state)
             rows = public_scan.check_source(site, baseline)
+            if isinstance(rows, dict) and ("disputes" in rows or not rows["evidence"]):
+                logging.warning("Diagnostic outcome: source=%r code=PARSE_AMBIGUOUS_CHAPTER stage=chapter_validation",
+                                site.name)
+                return 0
+            if isinstance(rows, dict):
+                rows = rows["evidence"]
             if not rows:
                 code = "TARGET_NOT_AVAILABLE" if site.name == "Rentry" else "SOURCE_OK"
                 logging.info("Diagnostic outcome: source=%r code=%s stage=complete", site.name, code)
