@@ -17,8 +17,8 @@ import requests
 import urllib3
 from bs4 import BeautifulSoup
 
-from shadow_slave_monitor import http_client, parsers
-from shadow_slave_monitor.config import PUBLIC_SITES, STATE_PATH, WEBNOVEL_SOURCE, SourceConfig
+from shadow_slave_monitor import http_client, official_evidence, parsers
+from shadow_slave_monitor.config import HTTP_RETRIES, PUBLIC_SITES, STATE_PATH, WEBNOVEL_SOURCE, SourceConfig
 from shadow_slave_monitor.diagnostics import HTTP_POLICY_CODES, HtmlDocument, challenge_suspected, diagnostic_summary
 from shadow_slave_monitor.emergency import telegram_emergency_evidence_url
 from shadow_slave_monitor.http_client import HttpFetchError
@@ -388,6 +388,99 @@ def diagnose_inactive_sources(*, reference_chapter: int | None = None) -> dict:
     return outcome
 
 
+@dataclass
+class OfficialEndpointResult:
+    endpoint: str
+    category: str = "INTERNAL_ERROR"
+    classification: str = "unexpected_internal_error"
+    http_status: int | str = "unavailable"
+    http_completed: bool = False
+    attempts: int | None = None
+    final_host: str | None = None
+    policy_rejection: str | None = None
+    challenge_indicators: bool | None = None
+    parser_category: str = "not_run"
+    book_identity: str = "unverified"
+    chapter: int | None = None
+    failure_reason: str | None = None
+
+
+def _official_endpoint(endpoint: str, url: str) -> tuple[OfficialEndpointResult, str | None]:
+    result = OfficialEndpointResult(endpoint)
+    try:
+        document = http_client.fetch_html(WEBNOVEL_SOURCE, url, allow_redirects=False)
+        meta = document.metadata
+        if 300 <= meta.status < 400:
+            raise HttpFetchError("missing_redirect_location", status=meta.status, attempts=meta.attempts, host=meta.host)
+    except (requests.RequestException, HttpFetchError) as exc:
+        failure = _failure(SourceResult(), WEBNOVEL_SOURCE, exc)
+        result.category, result.classification = failure.category, failure.classification
+        result.http_status = failure.http_status
+        result.failure_reason = failure.classification
+        if isinstance(exc, requests.HTTPError) and exc.response is not None:
+            if exc.response.headers.get("cf-mitigated") == "challenge":
+                result.challenge_indicators = True
+        if isinstance(exc, HttpFetchError):
+            result.policy_rejection = failure.classification
+        attempts = getattr(exc, "attempts", None)
+        if type(attempts) is int and 0 <= attempts <= HTTP_RETRIES:
+            result.attempts = attempts
+        host = getattr(exc, "host", None)
+        if result.http_status != "unavailable" and host in WEBNOVEL_SOURCE.allowed_hosts:
+            result.final_host = host
+        return result, None
+
+    result.category, result.classification = "HTTP_ACCESSIBLE", "retrieval_completed"
+    result.http_completed = True
+    result.http_status = _status(meta.status)
+    result.final_host = meta.host if meta.host in WEBNOVEL_SOURCE.allowed_hosts else None
+    result.attempts = meta.attempts if type(meta.attempts) is int and 1 <= meta.attempts <= HTTP_RETRIES else None
+    try:
+        soup = BeautifulSoup(document, "html.parser")
+        result.challenge_indicators = challenge_suspected(soup)
+        result.book_identity = official_evidence.book_identity(soup)
+        report = parsers.parse_webnovel_latest(document)
+        result.parser_category = "accepted"
+        if result.book_identity != "verified":
+            result.failure_reason = "book_identity_" + result.book_identity
+        elif not official_evidence.corroborated_release(soup, report):
+            result.failure_reason = "release_evidence_unverified"
+        else:
+            result.chapter = report.chapter
+            return result, official_evidence.normalized_title(report.title)
+    except parsers.ParseError as exc:
+        result.parser_category = "rejected"
+        result.failure_reason = ("challenge_page_suspected" if result.challenge_indicators
+                                 else parsers.parser_code(exc.reason))
+    except Exception:
+        result.parser_category = "INTERNAL_ERROR"
+        result.failure_reason = "unexpected_evidence_error"
+    return result, None
+
+
+def diagnose_official_access() -> dict:
+    book_url = official_evidence.BOOK_URL
+    outcome = {"diagnostic_mode": "webnovel_access", "runner": runner_information(),
+               "sources": [], "comparison": "unavailable"}
+    if WEBNOVEL_SOURCE.url != book_url + "/catalog":
+        outcome["setup_error"] = "unexpected_catalog_endpoint"
+        return outcome
+    candidates = []
+    with _quiet_source_logs():
+        for endpoint, url in (("catalog", WEBNOVEL_SOURCE.url), ("main_book", book_url)):
+            try:
+                result, title = _official_endpoint(endpoint, url)
+            except Exception:
+                result = OfficialEndpointResult(endpoint, failure_reason="unexpected_internal_error")
+                title = None
+            outcome["sources"].append(asdict(result))
+            if result.chapter is not None and title:
+                candidates.append((result.chapter, title))
+    if len(candidates) == 2:
+        outcome["comparison"] = "agreement" if candidates[0] == candidates[1] else "disagreement"
+    return outcome
+
+
 def main() -> int:
     try:
         mode = os.environ.get("DIAGNOSTIC_MODE", "core")
@@ -397,6 +490,11 @@ def main() -> int:
             healthy = all(source["chapter_validated"] for source in sources)
             summary = ("Both source checks validated chapters." if healthy else
                        "SOURCE CHECK FAILURES: inspect each source result below.")
+        elif mode == "webnovel_access":
+            outcome = diagnose_official_access()
+            sources = outcome["sources"]
+            healthy = outcome["comparison"] == "agreement"
+            summary = "Official release evidence comparison: " + outcome["comparison"] + "."
         elif mode == "inactive_sources":
             raw_reference = os.environ.get("DIAGNOSTIC_REFERENCE_CHAPTER", "")
             if raw_reference and not re.fullmatch(r"[1-9][0-9]{0,4}", raw_reference):

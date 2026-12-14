@@ -229,3 +229,37 @@ coordination, pending delivery and idempotence. This change adds no cross-runner
 state sharing, second writer or notification delivery. WebNovel remains the
 authority for paid chapter state. Production routing, retry/recovery timing,
 notification destinations and delivery, state schema and workflows are unchanged.
+
+## Official endpoint comparison
+
+After merge, open **Actions → Runner compatibility diagnostics → Run workflow**,
+choose `main`, select `webnovel_access`, and dispatch once. Leave
+`reference_chapter` empty. In each Compare job, read the `catalog` and
+`main_book` results and the job's `comparison`. This mode reads only the two
+fixed official listings. Each gets one independent bounded fetch, with redirects
+disabled and at most three transport attempts. HTTP 403 ends that fetch
+immediately. The diagnostic neither reads production state nor sends notifications.
+
+| Observation | Interpretation |
+| --- | --- |
+| Both endpoints return 403 | Both requests were denied on that runner. The status does not identify the cause. |
+| Only one fetch completes | That listing was retrievable during the run. The other result retains its own status, attempts and failure reason. |
+| HTTP 200 and parser rejection | Retrieval completed. Inspect the parser reason and observable challenge indicator. Null means unavailable. |
+| Parser accepts, chapter absent | The production parser found a candidate. Independent corroboration was insufficient. |
+| Agreement | Both documents corroborated the same chapter and title after case folding and whitespace normalization. |
+| Disagreement | Both documents supplied corroborated release evidence, but their chapter numbers or normalized titles differ. |
+| Unavailable | At least one endpoint lacked a corroborated candidate. |
+
+Corroboration checks the book ID in canonical or Open Graph URL declarations,
+then checks a visible Latest Release label and its adjacent individual chapter
+link. The link must identify the same book and explicitly label the parsed
+chapter number and full title. Unrecognized layouts remain inconclusive.
+Chapter links are examined in memory only. Titles and response bodies stay out
+of summaries. HTTP error bodies are never read for challenge detection.
+
+Compare checkout SHA, requested/actual OS, runner image, Python, requests,
+urllib3, OpenSSL and UTC time before interpreting a difference between runners.
+Both jobs use Python 3.12.14 for this mode. Timing and runner environment may
+differ. A green job records a completed investigation, including expected source
+failures. Setup and internal errors fail the job. This diagnostic does not
+authorize a production endpoint change or runner migration.
