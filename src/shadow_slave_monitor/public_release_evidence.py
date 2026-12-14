@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
-from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup, Comment
 
@@ -70,13 +69,16 @@ def _links(soup, site):
                 counts["agreeing_labels"] += 1
             else:
                 counts["conflicting_labels"] += 1
-    # Standalone text can survive a template change that removes the anchors.
-    # Keep this page-wide clue separate from the parser-scoped link counts.
-    counts["unlinked_release_labels_on_page"] = sum(
-        1 for text in soup.find_all(string=re.compile(r"^\s*(?:Chapter\s+|Ch\.\s*)\S", re.I))
-        if not isinstance(text, Comment) and not text.find_parent("a") and parsers._inactive_visible(text.parent)
-    )
+    counts["unlinked_release_labels_on_page"] = _unlinked_labels(soup)
     return present, anchors, counts
+
+
+def _unlinked_labels(soup):
+    # Standalone text can survive a template change that removes the anchors.
+    return sum(
+        1 for text in soup.find_all(string=re.compile(r"^\s*(?:Chapter\s+|Ch\.\s*)\S", re.I))
+        if not isinstance(text, Comment) and not text.find_parent("a") and parsers._novel_buddy_visible(text.parent)
+    )
 
 
 def _candidate(soup, site, context):
@@ -84,15 +86,6 @@ def _candidate(soup, site, context):
         context.target_title, context.historical, context.historical_title)
     return max(parsers.filter_public_candidates(candidates, site.name),
                key=lambda report: report.chapter, default=None)
-
-
-def declared_url_matches(soup, site, expected_url):
-    declarations = [tag.get("href") for tag in soup.select('link[rel~="canonical"]')]
-    declarations.extend(tag.get("content") for tag in soup.select('meta[property="og:url"]'))
-    path_pattern = re.escape(urlsplit(expected_url).path.rstrip("/")) + "/?"
-    return not soup.find("base", href=True) and all(
-        parsers._listing_chapter_link(value, site.url, site.allowed_hosts, path_pattern)
-        for value in declarations)
 
 
 def _release_error(anchors, site, report: ChapterReport, trusted_title: str | None) -> str | None:
@@ -137,26 +130,19 @@ def _release_error(anchors, site, report: ChapterReport, trusted_title: str | No
 
 def confirm_detail(page: str, site: SourceConfig, candidate: ChapterReport) -> bool:
     soup = BeautifulSoup(page, "html.parser")
-    if not declared_url_matches(soup, site, candidate.url):
+    if not parsers._novel_buddy_declarations(soup, site.url, candidate.url):
         return False
     try:
         parsers._confirm_novel_buddy_chapter_page(page, candidate.chapter, candidate.title)
     except parsers.ParseError:
         return False
 
-    # The production check reads raw H1 text. Mark extra hiding cues on this
-    # diagnostic DOM so the visibility helpers also exclude nested text.
-    for tag in soup.select("[aria-hidden], [style]"):
-        if (tag.get("aria-hidden", "").strip().casefold() == "true"
-                or re.search(r"(?:^|;)\s*(?:opacity\s*:\s*0(?:\.0+)?%?|visibility\s*:\s*collapse)"
-                             r"\s*(?:!important\s*)?(?:;|$)", tag.get("style", ""), re.I)):
-            tag["hidden"] = ""
     expected = parsers._normalized_title(candidate.title)
     confirmed = False
     for heading in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6"]):
-        if not parsers._inactive_visible(heading):
+        if not parsers._novel_buddy_visible(heading):
             continue
-        text = " ".join(parsers._inactive_text(heading).split())
+        text = parsers._novel_buddy_text(heading)
         if heading.name != "h1":
             if not (_RELEASE_LABEL.match(text) or parsers.parse_chapter_text(text)
                     or re.search(r"[-–—]\s*Chapter\b", text, re.I)):
@@ -177,13 +163,29 @@ def confirm_detail(page: str, site: SourceConfig, candidate: ChapterReport) -> b
 
 
 def evaluate(soup: BeautifulSoup, site: SourceConfig, context: Context):
-    present, anchors, counts = _links(soup, site)
-    first_title = parsers._novel_buddy_title_candidate(anchors[0], site.url) if present and anchors else None
-    if first_title and (not parsers._inactive_visible(anchors[0]) or
-                        parsers._inactive_text(anchors[0]).split() != anchors[0].get_text(" ", strip=True).split()):
-        first_title = None
-    free = _candidate(soup, site, Context())
-    aware = _candidate(soup, site, context) if context.historical is not None else None
+    listing = parsers._novel_buddy_listing(soup, site.url)
+    if listing is not None:
+        rows = listing.rows
+        valid = sum(row.report is not None for row in rows)
+        counts = dict(valid_rows=valid, malformed_rows=len(rows) - valid,
+                      numbered_links=sum(row.numbered_link for row in rows), title_only_links=0,
+                      visible_release_labels=sum(row.visible_label for row in rows),
+                      unsupported_release_urls=sum(row.visible_label and not row.numbered_link for row in rows),
+                      agreeing_labels=valid, conflicting_labels=sum(
+                          row.visible_label and row.numbered_link and not row.report for row in rows),
+                      normalized_timestamps=0, unlinked_release_labels_on_page=_unlinked_labels(soup))
+        present, anchors, first_title = listing.newest, [], None
+        free = listing.latest()
+        aware = (listing.latest(context.target, context.target_title, context.historical, context.historical_title)
+                 if context.historical is not None else None)
+    else:
+        present, anchors, counts = _links(soup, site)
+        first_title = parsers._novel_buddy_title_candidate(anchors[0], site.url) if present and anchors else None
+        if first_title and (not parsers._inactive_visible(anchors[0]) or
+                            parsers._inactive_text(anchors[0]).split() != anchors[0].get_text(" ", strip=True).split()):
+            first_title = None
+        free = _candidate(soup, site, Context())
+        aware = _candidate(soup, site, context) if context.historical is not None else None
     missing = bool(first_title and not free and context.historical is None)
     result = dict(newest_present=present, **counts,
                   context_free="accepted" if free else "insufficient_context" if first_title else "rejected",
@@ -197,15 +199,22 @@ def evaluate(soup: BeautifulSoup, site: SourceConfig, context: Context):
         result["predecessor"] = "verified" if aware else "missing" if len(anchors) < 2 else "contradictory_or_invalid"
     elif first_title and context.historical and not context.target and not aware:
         result.update(context_aware="insufficient_context", missing_verification_context=True)
+    if listing is not None and listing.rows and not listing.identity:
+        result["outcome"] = "listing_identity_unverified"
+        return result, None
     if not best:
         result["outcome"] = "insufficient_context" if result["missing_verification_context"] else "parser_rejected"
         return result, None
     if context.historical and best.chapter not in {context.historical, context.target}:
         result["outcome"] = "chapter_outside_supplied_context"
         return result, None
+    if listing is not None:
+        # Structured selection already checked every row, including discarded claims.
+        result.update(validated_chapter=best.chapter, outcome="validated")
+        return result, None
     headings = [parsers._inactive_text(tag) for tag in soup.find_all("h1") if parsers._inactive_visible(tag)]
     if (any(title and not re.search(r"\bShadow Slave\b", title, re.I) for title in headings)
-            or not declared_url_matches(soup, site, site.url)):
+            or not parsers._novel_buddy_declarations(soup, site.url, site.url)):
         result["outcome"] = "listing_identity_unverified"
         return result, None
     # Keep parser selection and counts bounded, but never truncate contrary

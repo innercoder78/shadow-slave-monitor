@@ -302,7 +302,17 @@ and `unexpected_http_status`. It preserves the observed status, leaves
 the listing results. A challenge marker can explain an interstitial, though
 its absence cannot rule out every access problem.
 
-- Link counts use the production Newest-section anchor selection (up to 12
+- For structured listings, the parser checks the visible series heading, active
+  Chapters tab and Newest sort group. Comment sorting is separate. Each row
+  needs a number column, a dedicated chapter name and an exact matching URL.
+  The parser ignores age, views, comments and save controls. Only listing URL
+  declarations may carry the observed `?utm_source=chatgpt.com` suffix.
+- `valid_rows` and `malformed_rows` count visible rows across the selected list
+  before ordering and context checks. The first row must validate, and valid
+  chapters must descend. An older malformed row blocks selection if it
+  contradicts the newest or target release. A rejected structured list cannot
+  fall back to document links or embedded metadata.
+- Legacy link counts use the production Newest-section anchor selection (up to 12
   distinct anchors). When the marker is absent the numbered parser searches
   the document. A duplicate or empty section can yield zero selected anchors.
 - Numbered and title-only counts measure recognized URL syntax independently
@@ -313,7 +323,7 @@ its absence cannot rule out every access problem.
   title-only first entry can yield `insufficient_context`. With a supplied
   target, a missing or contradictory predecessor prevents verification. A
   numbered release outside the supplied pair is reported separately.
-- After candidate selection, the diagnostic checks the entire Newest section
+- After legacy candidate selection, the diagnostic checks the entire Newest section
   or, if absent, the document. It compares visible labels and destinations
   independently, including links the parser discarded. A conflicting number,
   title or canonical URL for the candidate or its required predecessor blocks
@@ -334,5 +344,7 @@ its absence cannot rule out every access problem.
 
 On 2026-12-14 the Cloud context-free probe ended in a connection error before
 an HTTP status was available. There was no listing to inspect or detail lookup.
-The earlier hosted HTTP 200 with no accepted chapter links therefore remains
-unexplained. The mocked release-evidence tests use synthetic markup.
+A reduced fixture from a saved listing reproduces rejection with separate
+chapter and comment sort buttons and extra row text. Synthetic mutations test
+conflicts and malformed markup. These offline cases cannot establish what a
+hosted runner received.

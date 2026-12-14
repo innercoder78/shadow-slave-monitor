@@ -460,6 +460,7 @@ def validate_state(data: dict[str, Any]) -> dict[str, Any]:
             clean_failures.pop("Rentry", None)
         # Old suppression may reflect rejected numbered labels or title-only rows.
         clean_failures.pop("FreeWebNovel", None)
+    if revision is not None and revision < 11:
         clean_failures.pop("Novel Buddy", None)
     state["public_source_failures"] = {key: clean_failures[key] for key in sorted(clean_failures)}
     state["public_source_failure_revision"] = PUBLIC_SOURCE_PARSER_REVISION

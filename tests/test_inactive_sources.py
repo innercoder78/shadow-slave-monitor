@@ -109,6 +109,17 @@ class PreviousInventoryMigrationTests(unittest.TestCase):
         )
         return state
 
+    def test_revision_ten_only_releases_repaired_source(self):
+        previous = self.previous_state()
+        previous.update(public_source_failure_revision=10, public_source_failures={name: 4 for name in ENABLED})
+        expected = copy.deepcopy(previous)
+        expected["public_source_failure_revision"] = 11
+        del expected["public_source_failures"]["Novel Buddy"]
+        self.assertEqual(state_manager.validate_state(previous), expected)
+        self.assertEqual(previous["public_source_failures"]["Novel Buddy"], 4)
+        expected["public_source_failures"]["Novel Buddy"] = 2
+        self.assertEqual(state_manager.validate_state(expected), expected)
+
     def test_revision_nine_selective_migration_keeps_history_and_pending_retry(self):
         previous = self.previous_state()
         previous.update(public_source_failure_revision=9, public_source_failures={
@@ -220,7 +231,7 @@ class PreviousInventoryMigrationTests(unittest.TestCase):
                 self.assertEqual(clean["pending_notification"], previous["pending_notification"])
 
     def test_malformed_or_unknown_counters_fail_even_during_migration(self):
-        for revision in (None, 6, 7, 8, 9, PUBLIC_SOURCE_PARSER_REVISION):
+        for revision in (None, 6, 7, 8, 9, 10, PUBLIC_SOURCE_PARSER_REVISION):
             for name in (*UNCONFIGURED, *DISABLED, "FreeWebNovel", "Novel Buddy", "Telegram"):
                 for count in (True, False, 0, -1, 5, "1", 1.0, None, [], {}):
                     with self.subTest(revision=revision, name=name, count=count):
