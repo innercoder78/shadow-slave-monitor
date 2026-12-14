@@ -58,7 +58,7 @@ def check_source(site: SourceConfig, baseline: Baseline) -> list[dict] | dict:
             raise parsers.ParseError("chapter_data_missing")
         reports = parsers.check_rentry_emergency(
             site, baseline.chapter, baseline.title, dict(baseline.checkpoint) or None,
-            compare_pending=baseline.pending_first is not None,
+            public_scan=True, compare_pending=baseline.pending_first is not None,
         )
     else:
         reports = parsers.check_public_listing(site, baseline.chapter, baseline.title, baseline.pending_first)

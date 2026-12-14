@@ -2191,7 +2191,7 @@ class _RentryPage:
 
 def _published_rentry_page(
     html: str, url: str, expected_chapter: int, expected_title: str | None, *, emergency: bool = False,
-    compare_pending: bool = False,
+    public_scan: bool = False,
 ) -> _RentryPage | None:
     """Validate canonical structure, contradictions and publication before identity binding."""
     if url != rentry_chapter_url(expected_chapter):
@@ -2218,7 +2218,7 @@ def _published_rentry_page(
     if len(containers) != 1 or len(articles) != 1:
         raise ParseError("chapter_data_missing")
     article = articles[0]
-    if compare_pending and any(
+    if public_scan and any(
         not _public_visible(tag) or _public_text(tag).split() != tag.get_text(" ", strip=True).split()
         for tag in article.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "p"])
     ):
@@ -2293,6 +2293,12 @@ def _published_rentry_page(
             if href:
                 raise ReadingDestinationConflict("chapter_page_confirmation_failed")
             raise ParseError("chapter_page_confirmation_failed")
+        # Standalone links bypass the paragraph checks. Removing hidden
+        # descendants can also leave an empty anchor with a valid href.
+        if public_scan:
+            visible_label = _public_text(link)
+            if not visible_label or visible_label.split() != link.get_text(" ", strip=True).split():
+                raise ParseError("chapter_page_confirmation_failed")
         if emergency:
             destination = expected_chapter - 1 if href.endswith(f"/{expected_chapter - 1}ss") else expected_chapter + 1
             label = link.get_text(" ", strip=True).casefold()
@@ -2426,7 +2432,7 @@ def check_rentry(
 @_with_response_diagnostics
 def check_rentry_emergency(
     site: SourceConfig, baseline: int, baseline_title: str | None, checkpoint: dict | None = None,
-    *, compare_pending: bool = False,
+    *, public_scan: bool = False, compare_pending: bool = False,
 ) -> list[ChapterReport]:
     """Check a bounded prefix and optionally compare an independently labeled predecessor."""
     if site.name != "Rentry" or not site.enabled or chapter_validity_category(baseline) is not None:
@@ -2444,7 +2450,7 @@ def check_rentry_emergency(
             html = _rentry_candidate_html(site, url)
             if html is None:
                 break
-            page = _published_rentry_page(html, url, number, None, emergency=True)
+            page = _published_rentry_page(html, url, number, None, emergency=True, public_scan=public_scan)
             if page is None:
                 break
             if page.explicit_identity:
@@ -2459,7 +2465,7 @@ def check_rentry_emergency(
                     prior_html = _fetch_source_html(site, prior_url, allow_redirects=False)
                     previous = _published_rentry_page(
                         prior_html, prior_url, baseline, None if compare_pending else baseline_title,
-                        emergency=True, compare_pending=compare_pending,
+                        emergency=True, public_scan=public_scan,
                     )
                     if previous is None or url not in previous.navigation:
                         raise ParseError("series_identity_mismatch")
