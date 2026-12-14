@@ -15,7 +15,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from shadow_slave_monitor.config import MAX_CHAPTER, MIN_CHAPTER, MAX_WEBNOVEL_CYCLE, WEBNOVEL_EMERGENCY_FAILURE_LIMIT, PUBLIC_SITE_CONSECUTIVE_FAILURE_LIMIT, PUBLIC_SOURCE_PARSER_REVISION, PUBLIC_SITES, STATE_PATH, WATCHDOG_STATE_PATH
-from shadow_slave_monitor.public_evidence import endpoint, valid_provenance
+from shadow_slave_monitor.public_evidence import endpoint, public_coverage, valid_provenance
 from shadow_slave_monitor.models import ReadingLink, first_new_chapter
 from shadow_slave_monitor.timeutil import iso_now, parse_iso_datetime
 from shadow_slave_monitor.emergency import EMERGENCY_SITES, emergency_evidence_url, valid_checkpoint
@@ -244,6 +244,11 @@ def _optional_str(value: Any, name: str) -> str | None:
         raise StateError(f"{name} must be a string or null")
     return value
 
+def _pending_sources_match(proof, sources):
+    names = {name for name, _ in public_coverage(proof)}
+    return sources == [site.name for site in PUBLIC_SITES if site.name in names]
+
+
 def validate_pending(pending: Any, latest_seen: int | None) -> dict[str, Any] | None:
     if pending is None:
         return None
@@ -305,12 +310,29 @@ def validate_pending(pending: Any, latest_seen: int | None) -> dict[str, Any] | 
         if ("emergency_provenance" in pending or latest_seen is None
                 or not valid_provenance(proof, latest, migrated["title"], migrated["url"])
                 or proof["baseline"] is None or proof["baseline"] < latest_seen
-                or pending.get("sources") != list(dict.fromkeys(row["source"] for row in proof["evidence"]))):
+                or "history" in proof and proof["baseline"] == latest_seen
+                or not _pending_sources_match(proof, pending.get("sources"))):
             raise StateError("pending public release disagrees with its evidence")
         link = migrated.get("first_chapter_link")
-        if link and not any(all(row[k] == value for k, value in link.items()) for row in proof["evidence"]):
+        historical_link = proof.get("history", {}).get("first_chapter_link")
+        if historical_link and historical_link != link:
+            raise StateError("pending historical reading link disagrees with range")
+        if link and not historical_link and not any(
+                all(row[k] == value for k, value in link.items()) for row in proof["evidence"]):
             raise StateError("pending reading link has no matching publication evidence")
         migrated["public_provenance"] = copy.deepcopy(proof)
+    if "conflicted_chapters" in pending:
+        held = pending["conflicted_chapters"]
+        covered = {latest}
+        if link := migrated.get("first_chapter_link"):
+            covered.add(link["chapter"])
+        if proof := migrated.get("public_provenance"):
+            covered.update(number for _, number in public_coverage(proof))
+        if (not isinstance(held, list) or not held
+                or any(type(n) is not int or n not in covered for n in held)
+                or held != sorted(set(held))):
+            raise StateError("invalid pending publication dispute")
+        migrated["conflicted_chapters"] = held.copy()
     return migrated
 
 def validate_emergency_state(state: dict[str, Any]) -> None:

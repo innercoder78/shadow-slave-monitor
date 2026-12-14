@@ -49,6 +49,13 @@ can confirm unchanged status after the applicable detail check. An unknown
 title alone cannot establish a number. No routine detail sequence or second
 source is required for numbered listings.
 
+The public parser checks raw links before resolving them, requires a visible
+release label and respects each site's latest section. An invalid section
+cannot authorize a fallback to unrelated catalog links. A valid listing can
+return multiple independently verified rows. A suspicious jump or a title
+conflict at the highest chapter leaves valid lower rows eligible. Consecutive
+pages still depend on their verified anchor and intervening pages.
+
 Numbered channel evidence must pass canonical post or chapter-link validation.
 The [consecutive page check](targeted-public-source.md) runs independently
 with at most four candidates and one predecessor. It stops at a gap and can
@@ -90,6 +97,35 @@ can extend a pending range before a due retry. Delivery and repository persisten
 are separate operations. If the service accepts a message but persistence fails,
 a later run can repeat it. Check the writer failure and the last persisted
 delivery before intervening. Do not advance a cycle or edit paid history by hand.
+
+When a legacy retry grows, `public_provenance.history` retains its original
+endpoint, title, source names and any stored first-chapter destination.
+These names describe historical attribution. Only the new rows count as fresh
+publication evidence. The writer compares the retained history to the original
+pending record. Without a verified reading destination the alert uses the
+configured general source URL.
+
+A scan compares titles against the whole verified pending range. A genuine
+disagreement records the affected numbers in `conflicted_chapters`. The
+monitor keeps the pending range, can extend it with independent releases,
+and reports a failed delivery obligation without making a send attempt.
+Between-cycle retries respect this hold. A later scan must supply compatible,
+uncontested title evidence for each disputed chapter before the usual retry
+schedule can resume. Lag or an outage alone cannot create or clear a dispute.
+Resolve outstanding disputes before switching operating policies.
+
+## Adding a source
+
+Adding an enabled configuration entry allocates a worker automatically.
+The 9 and 20 worker barrier tests exercise scheduling with synthetic entries.
+Each real site also needs its own parser integration and offline fixtures.
+Define the allowed hosts, series identity, visible publication section,
+chapter labels, canonical raw link forms and any continuity requirements.
+Register the parser in the public check path and implement the matching
+dependency-free URL, title and checkpoint validation in `public_evidence.py`.
+Test real markup with mocked transport, ambiguous and hidden entries, bounded
+requests, and a round trip through the state writer before enabling the site.
+Do not infer a chapter from a title alone or treat a successful GET as publication.
 
 ## Deliberate reactivation
 

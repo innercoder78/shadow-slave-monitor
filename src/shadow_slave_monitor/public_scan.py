@@ -16,7 +16,9 @@ from shadow_slave_monitor.config import (
 from shadow_slave_monitor.diagnostics import diagnostic_summary
 from shadow_slave_monitor.emergency import RENTRY_EMERGENCY_LIMIT
 from shadow_slave_monitor.models import ChapterReport, ReadingLink, RunResult, VerifiedEmergencyReport
-from shadow_slave_monitor.public_evidence import SITES, endpoint, title_key, valid_evidence, valid_provenance
+from shadow_slave_monitor.public_evidence import (
+    SITES, endpoint, pending_history, public_coverage, title_key, valid_evidence, valid_provenance,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,6 +26,7 @@ class Baseline:
     chapter: int | None
     title: str | None
     checkpoint: tuple = ()
+    pending_first: int | None = None
 
     @classmethod
     def from_state(cls, state: dict) -> Baseline:
@@ -32,16 +35,15 @@ class Baseline:
         number = pending["latest_pending_chapter"] if pending else state["latest_seen"]
         title = pending["title"] if pending else state["latest_title"]
         checkpoint = state["public_checkpoint"]
-        if checkpoint and checkpoint["chapter"] == number:
-            return cls(number, title, tuple(checkpoint.items()))
-        return cls(number, title)
+        saved = tuple(checkpoint.items()) if checkpoint and checkpoint["chapter"] == number else ()
+        return cls(number, title, saved, pending["first_pending_chapter"] if pending else None)
 
 
 def check_source(site: SourceConfig, baseline: Baseline) -> list[dict]:
     if not site.enabled or SITES.get(site.name) != site:
         raise parsers.ParseError("chapter_data_invalid")
     if site.name == "Telegram":
-        reports = parsers.numbered_telegram_reports(site)
+        reports = parsers.numbered_telegram_reports(site, public_scan=True)
     elif site.name == "Rentry":
         if baseline.chapter is None:
             raise parsers.ParseError("chapter_data_missing")
@@ -49,9 +51,7 @@ def check_source(site: SourceConfig, baseline: Baseline) -> list[dict]:
             site, baseline.chapter, baseline.title, dict(baseline.checkpoint) or None,
         )
     else:
-        reports = [parsers.check_public_site(
-            site, previous_chapter=baseline.chapter, previous_title=baseline.title, public_scan=True,
-        )]
+        reports = parsers.check_public_listing(site, baseline.chapter, baseline.title, baseline.pending_first)
     evidence = []
     for report in reports:
         if not isinstance(report, ChapterReport) or report.source != site.name:
@@ -60,13 +60,6 @@ def check_source(site: SourceConfig, baseline: Baseline) -> list[dict]:
         if isinstance(report, VerifiedEmergencyReport):
             item["checkpoint"] = report.checkpoint
         if not valid_evidence(item):
-            if (report.chapter == baseline.chapter and baseline.title and report.title
-                    and title_key(report.title) == title_key(baseline.title)
-                    and site.name in {"Novel Buddy", "NovelFull", "ReadNovelFull", "FreeWebNovel.net"}
-                    and parsers.parse_chapter_from_href(report.url) is None
-                    and parsers._safe_success_url(site, report)):
-                # A verified title-only match has no independently numbered URL.
-                return []
             raise parsers.ParseError("chapter_data_invalid")
         evidence.append(item)
     return evidence
@@ -117,13 +110,35 @@ def collect(sites, baseline, *, timeout=PUBLIC_SCAN_TIMEOUT_SECONDS, check=check
     return results
 
 
-def select(sites, baseline: Baseline, results: dict, result: RunResult, *, pending_public=False) -> list[dict]:
+def _reconcile_pending(pending, titles):
+    """Hold only disputed coverage. Silence neither creates nor clears a dispute."""
+    observed = set(titles)
+    proof = pending.get("public_provenance", {})
+    claims = [(pending["latest_pending_chapter"], pending["title"])]
+    claims.extend((row["chapter"], row["title"]) for row in proof.get("evidence", []))
+    if history := proof.get("history"):
+        claims.append((history["chapter"], history["title"]))
+    covered = {number for number, _ in claims}
+    if link := pending.get("first_chapter_link"):
+        covered.add(link["chapter"])
+    for number, title in claims:
+        if title:
+            titles.setdefault(number, set()).add(title_key(title))
+    held = set(pending.get("conflicted_chapters", [])) - observed
+    held.update(number for number in covered if len(titles.get(number, ())) > 1)
+    if held:
+        pending["conflicted_chapters"] = sorted(held)
+    else:
+        pending.pop("conflicted_chapters", None)
+
+
+def select(sites, baseline: Baseline, results: dict, result: RunResult, *, pending=None) -> list[dict]:
     """Only compare independently valid evidence. Contradictions taint dependent pages."""
     accepted = []
     usable = set()
     failures = set()
     titles = {}
-    if baseline.chapter and baseline.title:
+    if not pending and baseline.chapter and baseline.title:
         titles[baseline.chapter] = {title_key(baseline.title)}
     for site in sites:
         rows = results.get(site.name)
@@ -155,18 +170,24 @@ def select(sites, baseline: Baseline, results: dict, result: RunResult, *, pendi
                 titles.setdefault(number, set()).add(title_key(row["title"]))
             accepted.append(row)
 
+    if pending:
+        _reconcile_pending(pending, titles)
+    proof = (pending or {}).get("public_provenance")
     conflicts = {n for n, keys in titles.items() if len(keys) > 1}
+    conflicts.update((pending or {}).get("conflicted_chapters", ()))
     advances = {}
     for row in accepted:
         name, number = row["source"], row["chapter"]
         if number in conflicts or (name == "Rentry" and any(
-            baseline.chapter <= n <= number for n in conflicts
+            min(baseline.chapter, row["checkpoint"]["anchor_chapter"]) <= n <= number for n in conflicts
         )):
             failures.add(name)
             continue
         usable.add(name)
-        if not baseline.chapter or number > baseline.chapter or pending_public and number == baseline.chapter:
-            advances.setdefault((name, number), row)
+        if not baseline.chapter or number > baseline.chapter or proof and number > proof["baseline"]:
+            key = name, number
+            if key not in advances or row["title"] and not advances[key]["title"]:
+                advances[key] = row
     if conflicts:
         logging.warning("Conflicting public titles at chapters %s.", sorted(conflicts))
     if not usable:
@@ -186,23 +207,29 @@ def release(state, evidence):
     baseline = pending["latest_pending_chapter"] if pending else state["latest_seen"]
     if previous:
         baseline = previous["baseline"]
-        known = {(item["source"], item["chapter"]) for item in previous["evidence"]}
-        evidence = previous["evidence"] + [
-            item for item in evidence if (item["source"], item["chapter"]) not in known
-        ]
+        known = {(item["source"], item["chapter"]): item for item in previous["evidence"]}
+        for item in evidence:
+            key = item["source"], item["chapter"]
+            if key not in known or not known[key]["title"] and item["title"] and known[key]["url"] == item["url"]:
+                known[key] = item
+        evidence = list(known.values())
     priority = {name: index for index, name in enumerate(SITES)}
     evidence.sort(key=lambda item: (priority[item["source"]], item["chapter"]))
     chapter, title, url = endpoint(evidence)
-    coverage = tuple((row["source"], row["chapter"]) for row in evidence)
-    names = list(dict.fromkeys(name for name, _ in coverage))
+    proof = {"baseline": baseline, "evidence": evidence}
+    if previous and "history" in previous:
+        proof["history"] = previous["history"]
+    elif pending and not previous:
+        proof["history"] = pending_history(pending)
+    prior = (previous or {}).get("prior_emergency") or (pending or {}).get("emergency_provenance")
+    if prior:
+        proof["prior_emergency"] = prior
+    coverage = public_coverage(proof)
+    names = list(dict.fromkeys(row["source"] for row in evidence))
     first = state["latest_seen"] + 1 if state["latest_seen"] else None
     links = (ReadingLink(row["source"], row["chapter"], row["url"]) for row in evidence)
     link = next((link for link in links if link.matches(first, names)), None)
     report = ChapterReport(", ".join(names), chapter, title, url, "public", coverage=coverage, reading_link=link)
-    proof = {"baseline": baseline, "evidence": evidence}
-    prior = (previous or {}).get("prior_emergency") or (pending or {}).get("emergency_provenance")
-    if prior:
-        proof["prior_emergency"] = prior
     if not valid_provenance(proof, chapter, title, url):
         raise ValueError("invalid public release evidence")
     return report, proof

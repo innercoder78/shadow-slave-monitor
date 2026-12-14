@@ -216,9 +216,13 @@ def try_deliver_pending(state: dict[str, Any], result: RunResult) -> PendingDeli
     pending = state.get("pending_notification")
     if pending is None:
         return PendingDeliveryOutcome.NONE
+    if pending.get("conflicted_chapters"):
+        result.fail("pending publication evidence is disputed")
+        return PendingDeliveryOutcome.NOT_DELIVERED
     previous_seen, report = report_from_pending(pending)
     latest_seen = parse_int(state.get("latest_seen"))
-    if previous_seen != latest_seen:
+    if (previous_seen != latest_seen or state["mode"] == "watch_public_sites"
+            and "first_chapter_link" not in pending and "emergency_provenance" not in pending):
         report = replace(report, reading_link=None)
     if latest_seen is not None and report.chapter <= latest_seen:
         result.fail("pending notification is not newer than latest_seen")
@@ -593,8 +597,7 @@ def run_public_cycle(state: dict, result: RunResult) -> None:
     baseline = public_scan.Baseline.from_state(state)
     results = public_scan.collect(sites, baseline)
     pending = state["pending_notification"]
-    evidence = public_scan.select(sites, baseline, results, result,
-                                  pending_public="public_provenance" in (pending or {}))
+    evidence = public_scan.select(sites, baseline, results, result, pending=pending)
     if not baseline.chapter and not evidence:
         result.fail("initial public baseline unavailable")
     # Only completed collection claims the start cycle. Delivery has separate health.
@@ -616,8 +619,6 @@ def run_public_cycle(state: dict, result: RunResult) -> None:
         # A peer may have caught up to an undelivered public endpoint.
         merge_pending(pending, state["latest_seen"], report)
         pending.update(public_provenance=proof, title=report.title, url=report.url)
-        if report.reading_link is None:
-            pending.pop("first_chapter_link", None)
     try_deliver_pending(state, result)
 
 

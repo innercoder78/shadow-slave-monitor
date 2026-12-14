@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from shadow_slave_monitor.state_manager import StateError, initial_state, atomic_write_json, retire_legacy_navigation, validate_state, validate_watchdog_state  # noqa: E402
 from shadow_slave_monitor.config import SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT  # noqa: E402
+from shadow_slave_monitor.public_evidence import pending_history  # noqa: E402
 from shadow_slave_monitor.timeutil import parse_iso_datetime  # noqa: E402
 
 ARTIFACT_STATE_MAP = {
@@ -220,7 +221,7 @@ def monitor_artifact_superseded(current: dict[str, Any], artifact: dict[str, Any
             return False
     current_pending = current.get("pending_notification") or {}
     artifact_pending = artifact.get("pending_notification") or {}
-    for key in ("emergency_provenance", "public_provenance", "first_chapter_link"):
+    for key in ("emergency_provenance", "public_provenance", "first_chapter_link", "conflicted_chapters"):
         if current_pending.get(key) != artifact_pending.get(key):
             return False
     cur_seen = current.get("latest_seen") or 0
@@ -372,6 +373,34 @@ def fetch_and_reset_main() -> None:
     assert_worktree_clean()
 
 
+def preserves_pending_history(current: dict, artifact: dict) -> bool:
+    """Bind retained attribution to the leased state, even on immediate delivery."""
+    old = current.get("pending_notification") or {}
+    new = artifact.get("pending_notification") or {}
+    if (current.get("public_cycle") == artifact.get("public_cycle")
+            and old.get("conflicted_chapters") != new.get("conflicted_chapters")):
+        return False
+    before = old.get("public_provenance")
+    after = (new or artifact).get("public_provenance")
+    if not old:
+        return not after or after == current.get("public_provenance") or "history" not in after
+    if before:
+        if not after or any(before.get(key) != after.get(key)
+                            for key in ("baseline", "history", "prior_emergency")):
+            return False
+        retained = {(r["source"], r["chapter"]): r for r in after["evidence"]}
+        for row in before["evidence"]:
+            kept = retained.get((row["source"], row["chapter"]))
+            if not kept or row != kept and (row["title"] or dict(kept, title=None) != row):
+                return False
+        return True
+    latest = new.get("latest_pending_chapter") or artifact.get("latest_seen")
+    if latest and latest > old["latest_pending_chapter"]:
+        return bool(after and after.get("history") == pending_history(old)
+                    and after.get("prior_emergency") == old.get("emergency_provenance"))
+    return after == (None if new else current.get("public_provenance"))
+
+
 def classify_artifact(state_file: str, current_path: Path, current_state: dict[str, Any], artifact_state_path: Path, artifact_state: dict[str, Any], metadata: dict[str, str]) -> Classification:
     if state_file == "state/state.json" and not current_path.exists():
         return "applicable" if metadata["base_sha256"] == hashlib.sha256(b"").hexdigest() else "conflicting"
@@ -385,6 +414,8 @@ def classify_artifact(state_file: str, current_path: Path, current_state: dict[s
             delivered = current_state.get("latest_seen")
             baseline = pending_range(current_state)[1] or delivered
             latest = pending_range(artifact_state)[1] or artifact_state.get("latest_seen")
+            if not preserves_pending_history(current_state, artifact_state):
+                return "conflicting"
             if (old_cycle is not None and (new_cycle is None or new_cycle < old_cycle)
                     or (artifact_state.get("latest_seen") or 0) < (delivered or 0)
                     or (latest or 0) < (baseline or 0)

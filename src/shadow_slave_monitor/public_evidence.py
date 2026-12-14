@@ -10,6 +10,7 @@ from shadow_slave_monitor.config import (
     TITLE_MAX_LENGTH,
 )
 from shadow_slave_monitor.emergency import emergency_evidence_url, valid_checkpoint
+from shadow_slave_monitor.models import ReadingLink
 
 SITES = {site.name: site for site in PUBLIC_SITES if site.enabled}
 _SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
@@ -40,6 +41,28 @@ def valid_number(number: object) -> bool:
     return type(number) is int and MIN_CHAPTER <= number <= MAX_CHAPTER
 
 
+def slug_matches(source: str, slug: str, title: str) -> bool:
+    # Some publishers tokenize apostrophes, others elide them. Preserve every
+    # other word boundary and the stricter structured-row spelling.
+    variants = [title]
+    if source != "Novel Buddy":
+        variants.append(re.sub("['’]", " ", title))
+        variants.extend(re.sub("[–—]", " ", text) for text in variants.copy())
+    return any(title_key(unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode())
+               == title_key(slug) for text in variants)
+
+
+def listing_path(source: str, url: str) -> re.Match | None:
+    """Use one canonical path contract for visible claims and persisted rows."""
+    if (source not in SITES or source not in _PATHS or len(url) > 2048
+            or not re.fullmatch(r"https://[a-zA-Z0-9.-]+/[a-zA-Z0-9/.-]+", url)):
+        return None
+    parsed = urlsplit(url)
+    if parsed.netloc.casefold() not in SITES[source].allowed_hosts:
+        return None
+    return re.fullmatch(_PATHS[source], parsed.path, re.I | re.ASCII)
+
+
 def valid_evidence(item: object) -> bool:
     if not isinstance(item, dict):
         return False
@@ -64,18 +87,10 @@ def valid_evidence(item: object) -> bool:
         return True
     if source == "FreeWebNovel" and not title:
         return False
-    if source not in _PATHS or not re.fullmatch(r"https://[a-zA-Z0-9.-]+/[a-zA-Z0-9/.-]+", url):
+    match = listing_path(source, url)
+    if not match or match[1] != str(chapter):
         return False
-    parsed = urlsplit(url)
-    match = re.fullmatch(_PATHS[source], parsed.path, re.I | re.ASCII)
-    if (not match or match[1] != str(chapter)
-            or parsed.netloc.casefold() not in SITES[source].allowed_hosts):
-        return False
-    if title and match.lastindex == 2:
-        ascii_title = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode()
-        if title_key(ascii_title) != title_key(match[2]):
-            return False
-    return True
+    return not title or match.lastindex != 2 or slug_matches(source, match[2], title)
 
 
 def endpoint(evidence: list[dict]) -> tuple[int, str | None, str]:
@@ -83,6 +98,49 @@ def endpoint(evidence: list[dict]) -> tuple[int, str | None, str]:
     latest = [item for item in evidence if item["chapter"] == chapter]
     title = next((item["title"] for item in latest if item["title"]), None)
     return chapter, title, SITES[latest[0]["source"]].url
+
+
+def public_coverage(proof: dict) -> tuple[tuple[str, int], ...]:
+    history = proof.get("history")
+    pairs = []
+    if history:
+        pairs.extend((name, history["chapter"]) for name in history["sources"])
+        if link := history.get("first_chapter_link"):
+            pairs.append((link["source"], link["chapter"]))
+    pairs.extend((row["source"], row["chapter"]) for row in proof["evidence"])
+    return tuple(dict.fromkeys(pairs))
+
+
+def pending_history(pending: dict) -> dict:
+    """Snapshot only what the previous writer actually recorded."""
+    history = dict(chapter=pending["latest_pending_chapter"], title=pending["title"],
+                   sources=list(dict.fromkeys(pending["sources"])))
+    if "first_chapter_link" in pending:
+        history["first_chapter_link"] = pending["first_chapter_link"]
+    elif prior := pending.get("emergency_provenance"):
+        link = dict(source=prior["source"], chapter=prior["chapter"], url=prior["evidence_url"])
+        if ReadingLink.from_record(link, pending["first_pending_chapter"], pending["sources"]):
+            history["first_chapter_link"] = link
+    return history
+
+
+def _valid_history(history: object, baseline: int, prior: dict | None) -> bool:
+    if (not isinstance(history, dict) or set(history) - {"chapter", "title", "sources", "first_chapter_link"}
+            or "title" not in history or not valid_title(history["title"])
+            or not valid_number(history.get("chapter")) or history["chapter"] != baseline):
+        return False
+    sources = history.get("sources")
+    configured = {site.name for site in PUBLIC_SITES}
+    if (not isinstance(sources, list) or not sources
+            or not all(isinstance(name, str) and name in configured for name in sources)
+            or len(set(sources)) != len(sources) or prior and sources != [prior["source"]]):
+        return False
+    if "first_chapter_link" in history:
+        link = history["first_chapter_link"]
+        if (not isinstance(link, dict) or not valid_number(link.get("chapter"))
+                or link["chapter"] > baseline or not ReadingLink.from_record(link, link["chapter"], sources)):
+            return False
+    return True
 
 
 def valid_provenance(record: object, chapter: int, title: str | None, url: str) -> bool:
@@ -97,6 +155,10 @@ def valid_provenance(record: object, chapter: int, title: str | None, url: str) 
                 or not emergency_evidence_url(prior.get("source"), prior.get("evidence_url"), prior.get("chapter"))
                 or prior["chapter"] != record.get("baseline")
                 or "checkpoint" in prior and not valid_checkpoint(prior["checkpoint"], prior["chapter"])):
+            return False
+    if "history" in record:
+        fields.add("history")
+        if not _valid_history(record["history"], record.get("baseline"), record.get("prior_emergency")):
             return False
     if set(record) != fields:
         return False

@@ -13,6 +13,7 @@ from shadow_slave_monitor.config import NTFY_BASE_URL, NTFY_BODY_MAX_BYTES, NTFY
 from shadow_slave_monitor.http_client import safe_exception_category
 from shadow_slave_monitor.models import ChapterReport, ReadingLink, first_new_chapter
 from shadow_slave_monitor.parsers import ParseError, chapter_validity_category, rentry_chapter_url
+from shadow_slave_monitor.public_evidence import public_coverage
 from shadow_slave_monitor.state_manager import parse_int
 from shadow_slave_monitor.timeutil import iso_now, parse_iso_datetime, utc_now
 
@@ -51,9 +52,10 @@ def new_chapter_count(previous_seen: int | None, latest_chapter: int) -> int:
     return latest_chapter - first + 1 if first is not None else 1
 
 
-def source_names(source: str) -> list[str]:
+def source_names(source: str, coverage: tuple[tuple[str, int], ...] = ()) -> list[str]:
     """Normalize aggregated sources into configured order without losing unknowns."""
     supplied = [name.strip() for name in source.split(",") if name.strip()]
+    supplied.extend(name for name, _ in coverage)
     unique = list(dict.fromkeys(supplied))
     configured = {site.name: index for index, site in enumerate(PUBLIC_SITES)}
     known = sorted((name for name in unique if name in configured), key=configured.__getitem__)
@@ -62,7 +64,7 @@ def source_names(source: str) -> list[str]:
 
 def reading_link_for_report(previous_seen: int | None, report: ChapterReport) -> ReadingLink | None:
     first = first_new_chapter(previous_seen, report.chapter)
-    names = source_names(report.source)
+    names = source_names(report.source, report.coverage)
     if report.reading_link and report.reading_link.matches(first, names):
         return report.reading_link
     # Ordinary exact-target attribution already verifies publication for this source,
@@ -75,14 +77,14 @@ def reading_link_for_report(previous_seen: int | None, report: ChapterReport) ->
 
 def source_lines(source: str, *, reading_link: ReadingLink | None = None, include_urls: bool = True,
                  coverage: tuple[tuple[str, int], ...] = ()) -> list[str]:
-    names = source_names(source)
+    names = source_names(source, coverage)
     configured_urls = {site.name: site.url for site in PUBLIC_SITES}
     lines = []
     for name in names:
         url = reading_link.url if reading_link and reading_link.source == name else configured_urls.get(name)
         # Unknown historical attribution remains visible, but its stored URL is untrusted.
         label = _SOURCE_DISPLAY_NAMES.get(name, name)
-        numbers = [str(number) for site, number in coverage if site == name]
+        numbers = [str(n) for n in sorted({number for site, number in coverage if site == name})]
         if numbers:
             label += " (" + ", ".join(numbers) + ")"
         lines.append(f"{label} [{url}]" if include_urls and url else label)
@@ -104,7 +106,7 @@ def notification_body(previous_seen: int | None, latest: ChapterReport) -> str:
     if coverage:
         availability = f"The latest public chapter advanced by {count}. Verified chapters are listed by source."
     latest_line = f"Latest Chapter: {latest.chapter}" + (f" — {latest.title}" if latest.title else "")
-    names = source_names(latest.source)
+    names = source_names(latest.source, coverage)
     heading = "SOURCE:" if len(names) == 1 else "SOURCES:"
 
     def build(lines: list[str], chapter_line: str = latest_line) -> str:
@@ -211,8 +213,10 @@ def report_from_pending(pending: dict[str, Any]) -> tuple[int | None, ChapterRep
     sources = pending.get("sources") if isinstance(pending.get("sources"), list) else []
     source = ", ".join(source_names(",".join(str(s) for s in sources)))
     strategy = "emergency" if "emergency_provenance" in pending else "pending"
-    evidence = pending.get("public_provenance", {}).get("evidence", [])
-    coverage = tuple((item["source"], item["chapter"]) for item in evidence)
+    proof = pending.get("public_provenance")
+    coverage = public_coverage(proof) if proof else ()
+    if proof:
+        source = ", ".join(dict.fromkeys(row["source"] for row in proof["evidence"]))
     return previous_seen, ChapterReport(source, int(pending["latest_pending_chapter"]), pending.get("title"),
                                         pending.get("url", ""), strategy, coverage=coverage,
                                         reading_link=pending_reading_link(pending))
@@ -240,15 +244,19 @@ def merge_pending(
     if latest.chapter < pending["latest_pending_chapter"]:
         return pending
     original_link = pending_reading_link(pending)
+    if (latest.strategy == "public" and "first_chapter_link" not in pending
+            and "emergency_provenance" not in pending):
+        # A legacy fallback URL reconstructed for display is not stored proof.
+        original_link = None
     if latest.chapter > pending["latest_pending_chapter"]:
         pending.pop("emergency_provenance", None)
         pending.pop("public_provenance", None)
         pending["latest_pending_chapter"] = latest.chapter
         pending["title"] = latest.title
         pending["url"] = latest.url
-        pending["sources"] = source_names(latest.source)
+        pending["sources"] = source_names(latest.source, latest.coverage)
     elif latest.strategy == "public":
-        pending["sources"] = source_names(latest.source)
+        pending["sources"] = source_names(latest.source, latest.coverage)
     elif "emergency_provenance" not in pending and "public_provenance" not in pending:
         existing = ",".join(str(s) for s in pending.get("sources", []))
         pending["sources"] = source_names(f"{existing},{latest.source}")
