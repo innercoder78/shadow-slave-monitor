@@ -263,3 +263,62 @@ Both jobs use Python 3.12.14 for this mode. Timing and runner environment may
 differ. A green job records a completed investigation, including expected source
 failures. Setup and internal errors fail the job. This diagnostic does not
 authorize a production endpoint change or runner migration.
+
+## Public release evidence
+
+In **Actions → Runner compatibility diagnostics → Run workflow**, select
+`public_release_evidence`. Both jobs use the selected commit, Python 3.12.14,
+and the same hash-locked dependencies on Ubuntu 24.04 and 26.04. Each job
+retrieves the configured Novel Buddy listing once through the bounded transport.
+The two parser results within a job use the same document. Across jobs the site
+can serve different content. This mode has no source selector or URL input.
+
+| Dispatch input | Meaning |
+| --- | --- |
+| `historical_chapter`, `historical_title` | An independently known earlier chapter number and its title. Supply both or leave both blank. A matching title-only historical release needs no detail request. |
+| `target_chapter`, `target_title` | Optional next chapter and its distinct title. Requires the historical pair and exactly the next integer. |
+| `reference_chapter` | Used only in the existing inactive-source mode. |
+
+Leave all four context fields empty for structural investigation. Use decimal
+chapter numbers from 1 through 10000 without leading zeroes. Use printable
+single-line chapter titles within the production title limit. The diagnostic
+rejects incomplete pairs, ambiguous titles and nonconsecutive targets before
+retrieval. These inputs model a comparison and never establish paid state.
+For local execution with the locked dependencies installed, run:
+
+```sh
+PYTHONPATH=src DIAGNOSTIC_MODE=public_release_evidence python -m shadow_slave_monitor.diagnose_runner
+```
+
+For the contextual local run, set `DIAGNOSTIC_HISTORICAL_CHAPTER`,
+`DIAGNOSTIC_HISTORICAL_TITLE`, `DIAGNOSTIC_TARGET_CHAPTER` and
+`DIAGNOSTIC_TARGET_TITLE` using the same pairing rules.
+
+Read the listing transport fields first. An incomplete response leaves DOM
+evidence unavailable. A challenge marker can explain an interstitial; absence
+of a marker cannot rule out every access problem. For a retrieved listing:
+
+- Link counts use the production Newest-section anchor selection (up to 12
+  distinct anchors). When the marker is absent the numbered parser searches
+  the document. A duplicate or empty section can yield zero selected anchors.
+- Numbered and title-only counts measure recognized URL syntax independently
+  of label agreement. Visible release labels with unsupported URLs, conflicting
+  labels, recognized timestamp suffixes, and page-wide unlinked release text
+  are counted separately. These counts describe structure only.
+- `context_free` and `context_aware` report listing-stage outcomes. A valid
+  title-only first entry can yield `insufficient_context`. With a supplied
+  target, a missing or contradictory predecessor prevents verification. A
+  numbered release outside the supplied pair is reported separately.
+- A title-only target accepted by the listing parser requires one exact
+  canonical detail lookup with redirects disabled and the existing retry
+  bounds. Its transport and heading confirmation are separate from listing
+  success. Only the final `validated_chapter` represents completed evidence.
+  An absent canonical declaration supplies no independent identity evidence.
+- Expected source failures appear in the JSON and workflow summary. Invalid
+  setup and unexpected internal errors exit nonzero. Results do not establish
+  freshness, trigger delivery, or update monitor state.
+
+On 2026-12-14 the Cloud context-free probe ended in a connection error before
+an HTTP status was available. There was no listing to inspect or detail lookup.
+The earlier hosted HTTP 200 with no accepted chapter links therefore remains
+unexplained. The mocked release-evidence tests use synthetic markup.

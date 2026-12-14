@@ -481,6 +481,68 @@ def diagnose_official_access() -> dict:
     return outcome
 
 
+def diagnose_public_release() -> dict:
+    from shadow_slave_monitor import public_release_evidence as evidence
+
+    outcome = {"diagnostic_mode": "public_release_evidence", "runner": runner_information(), "sources": []}
+    try:
+        context = evidence.Context.from_inputs(os.environ)
+    except ValueError:
+        outcome["setup_error"] = "invalid_release_context"
+        return outcome
+    site = next((site for site in PUBLIC_SITES if site.enabled and site.name == "Novel Buddy"), None)
+    if site is None:
+        outcome["setup_error"] = "configured_source_unavailable"
+        return outcome
+
+    def retrieve(url=None):
+        transport = SourceResult()
+        challenge = None
+        document = None
+        try:
+            document = (http_client.fetch_html(site) if url is None else
+                        http_client.fetch_html(site, url, allow_redirects=False))
+            transport.http_status = _status(document.metadata.status)
+            transport.http_completed = True
+            transport.category, transport.classification = "HTTP_ACCESSIBLE", "retrieval_completed"
+            challenge = challenge_suspected(BeautifulSoup(document, "html.parser"))
+        except (requests.RequestException, HttpFetchError) as exc:
+            _failure(transport, site, exc)
+            if isinstance(exc, requests.HTTPError) and exc.response is not None:
+                if exc.response.headers.get("cf-mitigated") == "challenge":
+                    challenge = True
+        return document, {"category": transport.category, "classification": transport.classification,
+                          "http_completed": transport.http_completed, "http_status": transport.http_status,
+                          "challenge_indicators": challenge}
+
+    with _quiet_source_logs():
+        listing, result = retrieve()
+        outcome["sources"].append(result)
+        if listing is None or result["challenge_indicators"]:
+            result["outcome"] = "transport_failure" if listing is None else "challenge"
+            return outcome
+        observations, candidate = evidence.evaluate(BeautifulSoup(listing, "html.parser"), site, context)
+        result.update(observations)
+        if candidate:
+            page, detail = retrieve(candidate.url)
+            result["detail_transport"] = detail
+            if page is None or detail["challenge_indicators"]:
+                confirmation = "transport_failure" if page is None else "challenge"
+            elif not evidence.declared_url_matches(BeautifulSoup(page, "html.parser"), site, candidate.url):
+                confirmation = "rejected"
+            else:
+                try:
+                    parsers._confirm_novel_buddy_chapter_page(page, candidate.chapter, candidate.title)
+                except parsers.ParseError:
+                    confirmation = "rejected"
+                else:
+                    confirmation = "confirmed"
+                    result["validated_chapter"] = candidate.chapter
+            result["detail_confirmation"] = confirmation
+            result["outcome"] = "validated" if confirmation == "confirmed" else "detail_" + confirmation
+    return outcome
+
+
 def main() -> int:
     try:
         mode = os.environ.get("DIAGNOSTIC_MODE", "core")
@@ -490,6 +552,11 @@ def main() -> int:
             healthy = all(source["chapter_validated"] for source in sources)
             summary = ("Both source checks validated chapters." if healthy else
                        "SOURCE CHECK FAILURES: inspect each source result below.")
+        elif mode == "public_release_evidence":
+            outcome = diagnose_public_release()
+            sources = outcome["sources"]
+            healthy = bool(sources and sources[0]["outcome"] == "validated")
+            summary = "Public release evidence: " + (sources[0]["outcome"] if sources else "setup_error") + "."
         elif mode == "webnovel_access":
             outcome = diagnose_official_access()
             sources = outcome["sources"]
