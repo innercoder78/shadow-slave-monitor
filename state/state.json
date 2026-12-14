@@ -12,7 +12,7 @@
   "public_source_failures": {},
   "public_source_failure_revision": 11,
   "webnovel_failures": 4,
-  "webnovel_failure_cycle": 1497696,
+  "webnovel_failure_cycle": 1497697,
   "webnovel_success_cycle": 1497431,
   "emergency_last_check_ok": true,
   "emergency_provenance": {
@@ -29,5 +29,5 @@
       "digest": "dd05bc72c58c59a0eb15f344db180218abda25ba9a82da2751c2277183746976"
     }
   },
-  "updated_at": "2026-12-14T08:00:37+00:00"
+  "updated_at": "2026-12-14T08:20:20+00:00"
 }
