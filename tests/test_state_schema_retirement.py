@@ -69,6 +69,8 @@ class StateSchemaRetirementTests(unittest.TestCase):
         if state["public_source_failure_revision"] == 9:
             for name in ("Chikari", "SSNovel", "Novel Buddy", "FreeWebNovel"):
                 expected["public_source_failures"].pop(name, None)
+        if state["public_source_failure_revision"] == 10:
+            expected["public_source_failures"].pop("Novel Buddy", None)
         expected["public_source_failure_revision"] = PUBLIC_SOURCE_PARSER_REVISION
         self.assertEqual(validate_state(state), expected)
         self.assertEqual(path.read_bytes(), before)

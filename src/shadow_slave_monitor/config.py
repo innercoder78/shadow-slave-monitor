@@ -35,8 +35,8 @@ PUBLIC_SOURCE_RECOVERY_PROBE_INTERVAL = timedelta(minutes=30)
 PUBLIC_SOURCE_RECOVERY_PROBE_WINDOW = timedelta(minutes=5)
 # Bump when materially changed public-source parsing should invalidate failure
 # suppression accumulated under an older parser implementation.
-# Revision 10 retires two sources and repairs two listing parsers.
-PUBLIC_SOURCE_PARSER_REVISION = 10
+# Revision 11 repairs structured chapter rows for one source.
+PUBLIC_SOURCE_PARSER_REVISION = 11
 MIN_CHAPTER = 1
 MAX_CHAPTER = 10000
 TITLE_MAX_LENGTH = 180

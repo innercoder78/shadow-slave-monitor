@@ -609,11 +609,184 @@ def _novel_buddy_title_candidate(anchor: Any, base_url: str) -> tuple[str, str] 
     return title, url
 
 
+def _novel_buddy_visible(tag: Any) -> bool:
+    return _inactive_visible(tag) and all(
+        node.get("aria-hidden", "").strip().casefold() != "true"
+        and not re.search(r"(?:^|;)\s*(?:opacity\s*:\s*0(?:\.0+)?%?|visibility\s*:\s*collapse)"
+                          r"\s*(?:!important\s*)?(?:;|$)", node.get("style", ""), re.I)
+        for node in (tag, *tag.parents)
+    )
+
+
+def _novel_buddy_text(tag: Any) -> str:
+    return " ".join(word for text in tag.strings if _novel_buddy_visible(text.parent)
+                    for word in text.split())
+
+
+def _novel_buddy_declarations(soup: BeautifulSoup, base_url: str, expected_url: str) -> bool:
+    declarations = [tag.get("href") for tag in soup.select('link[rel~="canonical"]')]
+    declarations.extend(tag.get("content") for tag in soup.select('meta[property="og:url"]'))
+    path = re.escape(urlparse(expected_url).path.rstrip("/")) + "/?"
+    for value in declarations:
+        if expected_url == base_url and isinstance(value, str):
+            value = value.removesuffix("?utm_source=chatgpt.com")
+        if not _listing_chapter_link(value, base_url, _NOVEL_BUDDY_HOSTS, path):
+            return False
+    return not soup.find("base", href=True)
+
+
+@dataclass(frozen=True)
+class _NovelBuddyRow:
+    report: ChapterReport | None
+    # Keep independent claims even when the three fields disagree.
+    numbers: set[int]
+    slugs: set[str]
+    numbered_link: bool
+    visible_label: bool
+
+
+def _novel_buddy_row(item: Any, base_url: str) -> _NovelBuddyRow | None:
+    anchors = item.find_all("a")
+    visible = [a for a in anchors if _novel_buddy_visible(a)]
+    if anchors and not visible:
+        return None
+    labels = [tag for tag in item.select("[data-chapter-name]") if _novel_buddy_visible(tag)]
+    numbers, slugs = set(), set()
+    # A missing attribute cannot establish a chapter, but a visible conflicting
+    # label in its place must still veto the selected release.
+    texts = [_novel_buddy_text(tag) for tag in labels]
+    if not labels:
+        texts = [str(t).strip() for t in item.strings if not t.find_parent("button")
+                 and _novel_buddy_visible(t.parent) and re.match(r"^\s*(?:Chapter|Ch\.)", t, re.I)]
+    for text in texts:
+        numbers.update(int(n) for n in re.findall(r"\b(?:Chapter|Ch\.)\s*([0-9]{1,5})\b", text, re.I))
+        parsed = parse_chapter_text(text)
+        title = parsed[1] if parsed else _title_only_label(text)
+        if title:
+            slugs.add(_title_slug(title))
+
+    for tag in visible:
+        # Even an unsafe destination can contradict a trusted release.
+        href = tag.get("href", "")
+        if match := re.search(r"/chapter-([0-9]{1,5})\b", href, re.I):
+            numbers.add(int(match[1]))
+        if match := re.search(r"/chapter-(?:[0-9]{1,5}-)?([a-z0-9-]+)", href, re.I):
+            slugs.add(match[1].casefold())
+        column = tag.find(recursive=False)
+        position = _novel_buddy_text(column) if column else ""
+        if re.fullmatch(r"[0-9]{1,5}", position):
+            numbers.add(int(position))
+
+    if len(visible) != 1:
+        return _NovelBuddyRow(None, numbers, slugs, False, bool(labels))
+    anchor = visible[0]
+    column = anchor.find(recursive=False)
+    link = _listing_chapter_link(anchor.get("href"), base_url, _NOVEL_BUDDY_HOSTS,
+                                 r"/shadow-slave/chapter-([1-9][0-9]{0,4})-([a-z0-9]+(?:-[a-z0-9]+)*)")
+    label = labels[0] if len(labels) == 1 else None
+    report = None
+    if (link and anchor.parent is item and anchor.get("data-chapter-row") == "true"
+            and column and column.name == "span" and not column.find("button")
+            and label and label.name == "span" and label.get("data-chapter-name") == "true"
+            and label.find_parent("a") is anchor and not label.find_parent("button")
+            and not label.find("button")):
+        numbered = _inactive_label(texts[0], "Novel Buddy")
+        if numbered and numbered[1]:
+            chapter, title = numbered
+            if (numbers == {chapter} and _novel_buddy_text(column) == str(chapter)
+                    and urlparse(link[0]).path == f"/shadow-slave/chapter-{chapter}-{_title_slug(title)}"):
+                report = ChapterReport("", chapter, title, link[0])
+    return _NovelBuddyRow(report, numbers, slugs, bool(link), bool(labels))
+
+
+@dataclass(frozen=True)
+class _NovelBuddyListing:
+    rows: list[_NovelBuddyRow]
+    identity: bool = False
+    newest: bool = False
+
+    def latest(
+        self, target: int | None = None, target_title: str | None = None,
+        previous: int | None = None, previous_title: str | None = None,
+    ) -> ChapterReport | None:
+        if not self.identity or not self.newest or not self.rows:
+            return None
+        first = self.rows[0].report
+        if not first:
+            return None  # Never promote the next row over a broken first release.
+        protected = {first.chapter, target}
+        titles = {_title_slug(first.title): first.chapter}
+        if target is not None and target_title:
+            titles[_title_slug(target_title)] = target
+        if first.chapter == previous and previous_title:
+            if _normalized_title(first.title) != _normalized_title(previous_title):
+                return None
+        last = None
+        for row in self.rows:
+            report = row.report
+            if not report:
+                if protected.intersection(row.numbers) or row.slugs.intersection(titles):
+                    return None
+                continue
+            if last is not None and report.chapter >= last:
+                return None
+            last = report.chapter
+            if titles.get(_title_slug(report.title), report.chapter) != report.chapter:
+                return None
+            if (report.chapter == target and target_title
+                    and _normalized_title(target_title) != _normalized_title(report.title)):
+                return None
+        return first
+
+
+def _novel_buddy_listing(soup: BeautifulSoup, base_url: str) -> _NovelBuddyListing | None:
+    """None means legacy markup. An invalid structured listing must stay rejected."""
+    tabs = [button for button in soup.select("section button") if _novel_buddy_visible(button)
+            and any(_novel_buddy_text(span) == "Chapters" for span in button.find_all("span", recursive=False))]
+    if not tabs and not soup.select_one('[data-chapter-row], [data-chapter-name], section [aria-label="Sort order"]'):
+        return None
+    if len(tabs) != 1 or tabs[0].get("aria-pressed") != "true":
+        return _NovelBuddyListing([])
+    section = tabs[0].find_parent("section")
+
+    def scoped(selector):
+        return [tag for tag in section.select(selector)
+                if tag.find_parent("section") is section and _novel_buddy_visible(tag)]
+
+    groups = scoped('[role="group"][aria-label="Sort order"]')
+    markers = scoped('[data-chapter-row], [data-chapter-name]')
+    if len(groups) != 1 or not markers:
+        return _NovelBuddyListing([])
+    group, listing = groups[0], markers[0].find_parent("ul")
+    if (not listing or listing.find_parent("section") is not section
+            or any(tag.find_parent("ul") is not listing for tag in markers)
+            or any(tag.name != "li" and _novel_buddy_visible(tag)
+                   for tag in listing.find_all(recursive=False))):
+        return _NovelBuddyListing([])
+    controls = [(_novel_buddy_text(button), button.get("aria-pressed"))
+                for button in group.find_all("button") if _novel_buddy_visible(button)]
+    newest = (len(controls) == 2 and set(controls) == {("Newest", "true"), ("Oldest", "false")}
+              and not any(_novel_buddy_text(button).split()[:1] == ["Reviews"]
+                          for button in scoped('button[aria-pressed="true"]')))
+    headings = [_novel_buddy_text(h) for h in soup.find_all("h1") if _novel_buddy_visible(h)]
+    identity = (headings == ["Shadow Slave"]
+                and bool(_listing_chapter_link(base_url, base_url, _NOVEL_BUDDY_HOSTS, r"/shadow-slave/?"))
+                and _novel_buddy_declarations(soup, base_url, base_url))
+    rows = [row for item in listing.find_all("li", recursive=False)
+            if _novel_buddy_visible(item) and (row := _novel_buddy_row(item, base_url))]
+    return _NovelBuddyListing(rows, identity, newest)
+
+
 def parse_novel_buddy_candidates(
     soup: BeautifulSoup, base_url: str,
     expected_chapter: int | None = None, expected_title: str | None = None,
     previous_chapter: int | None = None, previous_title: str | None = None,
 ) -> list[ChapterReport]:
+    listing = _novel_buddy_listing(soup, base_url)
+    if listing is not None:
+        report = listing.latest(expected_chapter, expected_title, previous_chapter, previous_title)
+        return [report] if report else []
+
     def numbered(anchor: Any) -> ChapterReport | None:
         report = novel_buddy_candidate_from_anchor(anchor, base_url)
         if report:
