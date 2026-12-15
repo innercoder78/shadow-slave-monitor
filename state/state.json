@@ -1,7 +1,7 @@
 {
-  "latest_seen": 3270,
-  "latest_title": "Scorched Earth",
-  "latest_url": "https://rentry.co/",
+  "latest_seen": 3271,
+  "latest_title": "Raiding Party",
+  "latest_url": "https://t.me/s/shadow_slave_fastes",
   "latest_webnovel": 3266,
   "latest_webnovel_title": "Four Invasions",
   "mode": "watch_public_sites",
@@ -29,7 +29,17 @@
       "digest": "dd05bc72c58c59a0eb15f344db180218abda25ba9a82da2751c2277183746976"
     }
   },
-  "public_provenance": null,
+  "public_provenance": {
+    "baseline": 3270,
+    "evidence": [
+      {
+        "source": "Telegram",
+        "chapter": 3271,
+        "title": "Raiding Party",
+        "url": "https://telegra.ph/3271-Raiding-Party-12-15"
+      }
+    ]
+  },
   "public_checkpoint": {
     "version": 1,
     "chapter": 3270,
@@ -39,7 +49,7 @@
     "anchor_value": "Crossroads",
     "digest": "dd05bc72c58c59a0eb15f344db180218abda25ba9a82da2751c2277183746976"
   },
-  "public_cycle": 1497746,
+  "public_cycle": 1497747,
   "public_scan_health": "degraded",
-  "updated_at": "2026-12-15T00:40:22+00:00"
+  "updated_at": "2026-12-15T01:00:31+00:00"
 }
