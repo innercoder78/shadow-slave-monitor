@@ -19,7 +19,7 @@ from shadow_slave_monitor.emergency import EMERGENCY_SITES, RENTRY_EMERGENCY_LIM
 from shadow_slave_monitor.notifications import NotificationConfigError, NotificationDeliveryError, merge_pending, pending_due, pending_reading_link, report_from_pending, send_new_chapter, update_pending_after_failure
 from shadow_slave_monitor.http_client import HttpFetchError
 from shadow_slave_monitor.parsers import ParseError, ReadingDestinationConflict, check_public_site, check_webnovel, check_rentry, check_rentry_emergency, check_telegram_emergency_reports, require_valid_webnovel_report
-from shadow_slave_monitor.state_manager import StateError, load_state, parse_int, save_state
+from shadow_slave_monitor.state_manager import StateError, load_state, parse_int, public_cycle_boundary, save_state
 from shadow_slave_monitor.timeutil import utc_now
 
 
@@ -580,14 +580,18 @@ def enter_public_mode(state: dict) -> None:
 
 def run_public_cycle(state: dict, result: RunResult) -> None:
     enter_public_mode(state)
-    cycle = int(utc_now().timestamp() // config.PUBLIC_CHECK_INTERVAL.total_seconds())
+    started = utc_now().timestamp()
+    cycle = int(started // config.PUBLIC_CYCLE_SECONDS)
+    previous = public_cycle_boundary(state)
     sites = tuple(site for site in PUBLIC_SITES if site.enabled)
     if not sites or len({site.name for site in sites}) != len(sites):
         result.fail("empty or duplicate public source inventory")
         return
-    if state["public_cycle"] is not None and cycle <= state["public_cycle"]:
-        logging.info("Skipping already completed public scan for UTC cycle %s.", cycle)
-        if cycle < state["public_cycle"] or state["public_scan_health"] == Health.FAILED:
+    if previous is not None and cycle * config.PUBLIC_CYCLE_SECONDS <= previous:
+        # A legacy :20 or :40 scan falls inside a new interval. Only the
+        # actual clock preceding that recorded boundary indicates regression.
+        logging.info("Skipping public scan covered by UTC boundary %s.", previous)
+        if started < previous or state["public_scan_health"] == Health.FAILED:
             result.fail("public scan failed or cycle clock regressed")
         else:
             result.status = Health.SKIPPED
@@ -601,7 +605,8 @@ def run_public_cycle(state: dict, result: RunResult) -> None:
     if not baseline.chapter and not evidence:
         result.fail("initial public baseline unavailable")
     # Only completed collection claims the start cycle. Delivery has separate health.
-    state.update(public_cycle=cycle, public_scan_health=result.status.value)
+    state.update(public_cycle=cycle, public_cycle_seconds=config.PUBLIC_CYCLE_SECONDS,
+                 public_scan_health=result.status.value)
     if evidence:
         report, proof = public_scan.release(state, evidence)
         for item in evidence:

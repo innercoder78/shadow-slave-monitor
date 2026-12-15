@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from contextvars import ContextVar
 from functools import wraps
 import re
@@ -17,7 +17,7 @@ import requests
 
 from shadow_slave_monitor.config import MAX_CHAPTER, MIN_CHAPTER, TITLE_MAX_LENGTH, WEBNOVEL_CATALOG_URL, PUBLIC_SITES, SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT, SourceConfig
 from shadow_slave_monitor.http_client import HttpFetchError, fetch_html, fetch_json, safe_exception_category
-from shadow_slave_monitor.public_evidence import listing_path, title_key, valid_evidence
+from shadow_slave_monitor.public_evidence import listing_path, title_key, valid_evidence, valid_title
 from shadow_slave_monitor.models import ChapterReport, VerifiedEmergencyReport
 from shadow_slave_monitor.emergency import RENTRY_EMERGENCY_LIMIT, valid_checkpoint, telegram_emergency_evidence_url
 from shadow_slave_monitor.diagnostics import HtmlDocument, ResponseMetadata, bounded_counters, challenge_suspected, diagnostic_summary, parser_code
@@ -2176,6 +2176,9 @@ class _RentryPage:
     explicit_identity: bool
     navigation: frozenset[str]
     content_digest: str | None
+    previous_title: str | None
+    next_title: str | None
+    placeholder_digest: str | None
 
     def checkpoint(self, anchor: tuple[int, str, str]) -> dict:
         number, kind, value = anchor
@@ -2185,13 +2188,44 @@ class _RentryPage:
         return {"version": 1, "chapter": self.chapter, "url": url, "anchor_chapter": number,
                 "anchor_type": kind, "anchor_value": value, "digest": digest}
 
+    def matches_checkpoint(self, checkpoint: dict, anchor: tuple[int, str, str]) -> bool:
+        if self.checkpoint(anchor) == checkpoint:
+            return True
+        # Only v1 includes the literal forward label. Recheck the entire binding.
+        return (checkpoint["version"] == 1 and self.placeholder_digest is not None
+                and replace(self, content_digest=self.placeholder_digest).checkpoint(anchor) == checkpoint)
+
     def report(self, strategy: str) -> ChapterReport:
         return ChapterReport("Rentry", self.chapter, self.title, rentry_chapter_url(self.chapter), strategy)
 
 
+def _rentry_navigation_title(label: str, destination: int, forward: bool) -> str | None:
+    """Accept directional controls, numbered placeholders or numbered titles."""
+    direction = r"next" if forward else r"prev(?:ious)?"
+    opposite = r"prev(?:ious)?" if forward else r"next"
+    if re.fullmatch(direction + r"(?: chapter)?", label, re.I) or label in (str(destination), f"{destination}ss"):
+        return None
+    match = re.fullmatch(rf"{destination} (.+)", label)
+    if (not match or not valid_title(match[1]) or is_non_chapter_title(match[1])
+            or re.search(rf"\b{opposite}\b|[0-9]", match[1], re.I)):
+        raise ParseError("chapter_page_confirmation_failed")
+    return match[1]
+
+
+def _check_navigation_title(label: str | None, title: str | None) -> None:
+    if label and title and _normalized_title(label) != _normalized_title(title):
+        raise ParseError("chapter_heading_conflict")
+
+
+def _rentry_content_digest(article, title, identity, navigation) -> str:
+    visible = " ".join(article.get_text(" ", strip=True).split())
+    content = json.dumps([title, identity, visible, sorted(navigation)], separators=(",", ":"))
+    return hashlib.sha256(content.encode()).hexdigest()
+
+
 def _published_rentry_page(
     html: str, url: str, expected_chapter: int, expected_title: str | None, *, emergency: bool = False,
-    public_scan: bool = False,
+    public_scan: bool = False, successor_title: str | None = None,
 ) -> _RentryPage | None:
     """Validate canonical structure, contradictions and publication before identity binding."""
     if url != rentry_chapter_url(expected_chapter):
@@ -2285,6 +2319,7 @@ def _published_rentry_page(
     adjacent_urls = {f"https://rentry.co/{expected_chapter - 1}ss",
                      f"https://rentry.co/{expected_chapter + 1}ss"}
     navigation = set()
+    previous_title = next_title = forward_link = None
     for link in article.find_all("a"):
         href = link.get("href")
         if link in heading.descendants and href == "#" + heading.get("id", ""):
@@ -2295,23 +2330,28 @@ def _published_rentry_page(
             raise ParseError("chapter_page_confirmation_failed")
         # Standalone links bypass the paragraph checks. Removing hidden
         # descendants can also leave an empty anchor with a valid href.
-        if public_scan:
+        if emergency or public_scan:
             visible_label = _public_text(link)
             if not visible_label or visible_label.split() != link.get_text(" ", strip=True).split():
                 raise ParseError("chapter_page_confirmation_failed")
         if emergency:
-            destination = expected_chapter - 1 if href.endswith(f"/{expected_chapter - 1}ss") else expected_chapter + 1
-            label = link.get_text(" ", strip=True).casefold()
-            if (any(value != str(destination) for value in re.findall(r"[0-9]+", label))
-                    or destination < expected_chapter and re.search(r"\bnext\b", label)
-                    or destination > expected_chapter and re.search(r"\bprev(?:ious)?\b", label)):
+            if href in navigation:
                 raise ParseError("chapter_page_confirmation_failed")
+            if href.endswith(f"/{expected_chapter + 1}ss"):
+                next_title = _rentry_navigation_title(visible_label, expected_chapter + 1, True)
+                forward_link = link
+            else:
+                previous_title = _rentry_navigation_title(visible_label, expected_chapter - 1, False)
         navigation.add(href)
-    content_digest = None
+    content_digest = placeholder_digest = None
     if emergency:
-        visible = " ".join(article.get_text(" ", strip=True).split())
-        content = json.dumps([title, identity, visible, sorted(navigation)], separators=(",", ":"))
-        content_digest = hashlib.sha256(content.encode()).hexdigest()
+        content_digest = _rentry_content_digest(article, title, identity, navigation)
+        # Reconstruct just one known v1 representation, only for the validated
+        # link to a published successor with a matching visible heading. Never
+        # substitute identical text elsewhere in the article.
+        if next_title and successor_title and _normalized_title(next_title) == _normalized_title(successor_title):
+            forward_link.string = f"{expected_chapter + 1}ss"
+            placeholder_digest = _rentry_content_digest(article, title, identity, navigation)
     # Remove navigation before counting meaningful, visible prose.
     for link in list(article.find_all("a")):
         link.decompose()
@@ -2360,7 +2400,8 @@ def _published_rentry_page(
             raise ParseError("series_identity_mismatch")
         if not title and (not template_shape or navigation != adjacent_urls):
             raise ParseError("series_identity_mismatch")
-    return _RentryPage(expected_chapter, title, identity, frozenset(navigation), content_digest)
+    return _RentryPage(expected_chapter, title, identity, frozenset(navigation), content_digest,
+                       previous_title, next_title, placeholder_digest)
 
 
 def parse_rentry_chapter_page(
@@ -2441,6 +2482,9 @@ def check_rentry_emergency(
         raise ParseError("chapter_data_invalid")
     if checkpoint is not None and not valid_checkpoint(checkpoint, baseline):
         raise ParseError("series_identity_mismatch")
+    # Both pages must pass public visibility checks before a changed label
+    # can corroborate a saved fingerprint, including during emergency resume.
+    verify_visibility = public_scan or checkpoint is not None
     verified = []
     previous = None
     anchor = None
@@ -2450,7 +2494,10 @@ def check_rentry_emergency(
             html = _rentry_candidate_html(site, url)
             if html is None:
                 break
-            page = _published_rentry_page(html, url, number, None, emergency=True, public_scan=public_scan)
+            page = _published_rentry_page(
+                html, url, number, None, emergency=True,
+                public_scan=verify_visibility if previous is None else public_scan,
+            )
             if page is None:
                 break
             if page.explicit_identity:
@@ -2465,7 +2512,8 @@ def check_rentry_emergency(
                     prior_html = _fetch_source_html(site, prior_url, allow_redirects=False)
                     previous = _published_rentry_page(
                         prior_html, prior_url, baseline, None if compare_pending else baseline_title,
-                        emergency=True, public_scan=public_scan,
+                        emergency=True, public_scan=verify_visibility,
+                        successor_title=page.title if checkpoint else None,
                     )
                     if previous is None or url not in previous.navigation:
                         raise ParseError("series_identity_mismatch")
@@ -2485,7 +2533,9 @@ def check_rentry_emergency(
                             raise ReadingDestinationConflict("chapter_heading_conflict")
                     if checkpoint is not None:
                         anchor = (checkpoint["anchor_chapter"], checkpoint["anchor_type"], checkpoint["anchor_value"])
-                        if previous.checkpoint(anchor) != checkpoint:
+                        if anchor[0] == baseline - 1 and anchor[1] == "matched_title":
+                            _check_navigation_title(previous.previous_title, anchor[2])
+                        if not previous.matches_checkpoint(checkpoint, anchor):
                             raise ParseError("series_identity_mismatch")
                     elif previous.explicit_identity:
                         anchor = (baseline, "label", "Shadow Slave")
@@ -2497,6 +2547,11 @@ def check_rentry_emergency(
                         verified.append(predecessor)
                 elif url not in previous.navigation:
                     raise ParseError("series_identity_mismatch")
+            if number == baseline + 1:
+                _check_navigation_title(page.previous_title, baseline_title)
+            if previous:
+                _check_navigation_title(previous.next_title, page.title)
+                _check_navigation_title(page.previous_title, previous.title)
         except (ParseError, requests.RequestException, HttpFetchError) as exc:
             if not verified:
                 raise

@@ -14,7 +14,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from shadow_slave_monitor.config import MAX_CHAPTER, MIN_CHAPTER, MAX_WEBNOVEL_CYCLE, WEBNOVEL_EMERGENCY_FAILURE_LIMIT, PUBLIC_SITE_CONSECUTIVE_FAILURE_LIMIT, PUBLIC_SOURCE_PARSER_REVISION, PUBLIC_SITES, STATE_PATH, WATCHDOG_STATE_PATH
+from shadow_slave_monitor.config import (
+    LEGACY_PUBLIC_CYCLE_SECONDS, MAX_CHAPTER, MAX_WEBNOVEL_CYCLE, MIN_CHAPTER,
+    PUBLIC_CYCLE_SECONDS, PUBLIC_SITE_CONSECUTIVE_FAILURE_LIMIT, PUBLIC_SITES,
+    PUBLIC_SOURCE_PARSER_REVISION, STATE_PATH, WATCHDOG_STATE_PATH, WEBNOVEL_EMERGENCY_FAILURE_LIMIT,
+)
 from shadow_slave_monitor.public_evidence import endpoint, public_coverage, valid_provenance
 from shadow_slave_monitor.models import ReadingLink, first_new_chapter
 from shadow_slave_monitor.timeutil import iso_now, parse_iso_datetime
@@ -48,6 +52,7 @@ MONITOR_STATE_FIELDS = {
     "public_provenance",
     "public_checkpoint",
     "public_cycle",
+    "public_cycle_seconds",
     "public_scan_health",
     "updated_at",
 }
@@ -454,6 +459,14 @@ def _emergency_record_url(record: Any) -> str:
     return EMERGENCY_SITES[record["source"]].url
 
 
+def public_cycle_boundary(state: dict[str, Any]) -> int | None:
+    """UTC epoch seconds of the actual scan boundary, including untagged v1 history."""
+    cycle = state.get("public_cycle")
+    if cycle is None:
+        return None
+    return cycle * state.get("public_cycle_seconds", LEGACY_PUBLIC_CYCLE_SECONDS)
+
+
 def validate_state(data: dict[str, Any]) -> dict[str, Any]:
     validate_source_config()
     data = retire_legacy_navigation(data)
@@ -471,8 +484,15 @@ def validate_state(data: dict[str, Any]) -> dict[str, Any]:
     if mode not in VALID_MODES:
         raise StateError("invalid monitoring mode")
     cycle, health = state["public_cycle"], state["public_scan_health"]
+    # An absent tag denotes the original 20-minute schema. Preserve its exact
+    # representation on skips and retries until a new collection completes.
+    seconds = data.get("public_cycle_seconds", LEGACY_PUBLIC_CYCLE_SECONDS)
+    if "public_cycle_seconds" in data:
+        if cycle is None or type(seconds) is not int or seconds != PUBLIC_CYCLE_SECONDS:
+            raise StateError("invalid public cycle cadence")
+        state["public_cycle_seconds"] = seconds
     if ((cycle is None) != (health is None)
-            or cycle is not None and (type(cycle) is not int or not 0 <= cycle <= MAX_WEBNOVEL_CYCLE
+            or cycle is not None and (type(cycle) is not int or not 0 <= cycle <= 253402300799 // seconds
                                       or health not in ("healthy", "degraded", "failed")
                                       or latest_seen is None and health != "failed")):
         raise StateError("invalid public scan history")
