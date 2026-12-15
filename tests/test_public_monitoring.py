@@ -20,6 +20,7 @@ from shadow_slave_monitor.models import ChapterReport, Health, RunResult
 from shadow_slave_monitor.public_evidence import SITES
 from shadow_slave_monitor.public_scan import Baseline, check_source, collect
 from shadow_slave_monitor.state_manager import StateError, initial_state, validate_state
+from test_checkpoint_navigation import NEXT, SAVED, UPDATED
 from test_emergency_fallback import START, active, initialized, message
 from test_state_writer import state_writer
 from test_structured_releases import OBSERVED
@@ -185,6 +186,8 @@ class PublicTests(unittest.TestCase):
             monitor.main()
             monitor.main()
         self.collect.assert_called_once_with(ENABLED, Baseline(None, None))
+        self.assertEqual(self.state["public_cycle_seconds"], 900)
+        self.assertEqual(state_manager.public_cycle_boundary(self.state), START.timestamp())
         self.official.assert_not_called()
         self.emergency.assert_not_called()
         save.assert_called_once()
@@ -253,6 +256,38 @@ class PublicTests(unittest.TestCase):
     def pages(self, pages):
         with patch.object(parsers, "fetch_html", side_effect=pages):
             return check_source(SITES["Rentry"], Baseline.from_state(self.state))
+
+    def test_checkpoint_recovery_and_peer_first_delivery_across_restarts(self):
+        history = dict(source="Rentry", chapter=3270, evidence_url=SAVED["url"], checkpoint=SAVED)
+        for peer_first in (False, True):
+            with self.subTest(peer_first=peer_first):
+                self.send.reset_mock()
+                self.state = validate_state(dict(initialized(), latest_seen=3270, latest_title="Scorched Earth",
+                    latest_url=SITES["Rentry"].url, emergency_provenance=history, public_checkpoint=SAVED))
+                with self.assertRaises(parsers.ParseError):
+                    self.pages([NEXT, UPDATED.replace("fresh bread", "warm bread")])
+                peer = {"Telegram": [listing(3271, "Raiding Party", "Telegram")]}
+                self.tick(peer if peer_first else {})
+                self.state = validate_state(json.loads(json.dumps(self.state)))
+                self.assertEqual(self.state["public_checkpoint"], SAVED)
+                if peer_first:
+                    self.assertEqual(Baseline.from_state(self.state).checkpoint, ())
+                    rows = self.pages([placeholder(3272)])
+                else:
+                    rows = self.pages([NEXT, UPDATED, placeholder(3272)])
+                self.tick({"Rentry": rows}, 15)
+                self.send.assert_called_once()
+                self.assertEqual(self.state["latest_seen"], 3271)
+                self.state = state_writer.validate_state(json.loads(json.dumps(self.state)))
+                if not peer_first:
+                    row = self.state["public_provenance"]["evidence"][0]
+                    self.assertEqual(self.state["public_checkpoint"], row["checkpoint"])
+                    self.assertEqual(self.state["public_checkpoint"]["anchor_chapter"], 3268)
+                rows = self.pages([page(3272, "Later"), NEXT, placeholder(3273)])
+                self.tick({"Rentry": rows}, 30)
+                self.assertEqual([call.args[2].chapter for call in self.send.call_args_list], [3271, 3272])
+                self.assertEqual(self.state["emergency_provenance"], history)
+                self.assertEqual(self.state["public_checkpoint"]["anchor_chapter"], 3271 if peer_first else 3268)
 
     def test_distinct_endpoints_and_accurate_coverage(self):
         rows = self.pages([page(3226, "Lantern"), page(3225, "Baseline"), page(3227, "Later"), placeholder(3228)])
@@ -360,20 +395,157 @@ class PublicTests(unittest.TestCase):
         self.assertEqual(self.state["public_checkpoint"], history["checkpoint"])
         self.assertEqual(self.state["emergency_provenance"], pending["emergency_provenance"])
 
+    def test_quarter_hours_and_authoritative_timing_are_independent(self):
+        self.assertEqual(config.PUBLIC_CHECK_INTERVAL, timedelta(minutes=15))
+        self.assertEqual(config.WEBNOVEL_CHECK_INTERVAL, timedelta(minutes=20))
+        self.assertEqual(config.MAX_WEBNOVEL_CYCLE, 253402300799 // 1200)
+        for minute in range(60):
+            status = self.tick({"Rentry": []}, minute)
+            self.assertEqual(status, Health.DEGRADED if minute in (0, 15, 30, 45) else Health.SKIPPED)
+            self.assertEqual(monitor.webnovel_check_window_open(), minute % 20 < 8)
+            self.assertEqual(self.state["public_cycle_seconds"], 900)
+            self.assertEqual(self.state["public_cycle"], int(START.timestamp()) // 900 + minute // 15)
+        self.assertEqual([call.args[0] for call in self.collect.call_args_list], [ENABLED] * 4)
+        self.send.assert_not_called()
+
+    def test_delayed_collection_crossing_boundary_claims_only_its_start(self):
+        def cross_boundary(sites, baseline):
+            self.now.return_value = START + timedelta(minutes=16)
+            return {"Rentry": []}
+
+        self.collect.side_effect = cross_boundary
+        self.tick({}, 14)
+        self.assertEqual(state_manager.public_cycle_boundary(self.state), START.timestamp())
+        self.collect.side_effect = None
+        self.assertEqual(self.tick({"Rentry": []}, 16), Health.DEGRADED)
+        self.assertEqual(self.tick({}, 14), Health.FAILED)
+        self.assertEqual(self.tick({}, 29), Health.SKIPPED)
+        self.assertEqual(self.tick({"Rentry": []}, 59), Health.DEGRADED)
+        self.assertEqual(state_manager.public_cycle_boundary(self.state), START.timestamp() + 45 * 60)
+        self.assertEqual(self.collect.call_count, 3)
+
+    def test_legacy_history_preserves_actual_boundary_and_health_until_next_scan(self):
+        for start, due in ((0, 15), (20, 30), (40, 45)):
+            for health in ("healthy", "degraded", "failed"):
+                with self.subTest(start=start, health=health):
+                    boundary = int(START.timestamp()) + 60 * start
+                    legacy = dict(initialized(), mode="watch_public_sites", public_cycle=boundary // 1200,
+                                  public_scan_health=health)
+                    self.state = validate_state(validate_state(legacy))
+                    self.collect.reset_mock()
+                    self.assertEqual(self.tick({}, start - 1), Health.FAILED)
+                    for minute in (start, due - 1):
+                        self.assertEqual(self.tick({}, minute), Health.FAILED if health == "failed" else Health.SKIPPED)
+                        self.assertEqual(state_manager.public_cycle_boundary(self.state), boundary)
+                        self.assertEqual(self.state, legacy)
+                    self.collect.assert_not_called()
+                    self.assertEqual(self.tick({"Rentry": []}, due), Health.DEGRADED)
+                    self.assertEqual(state_manager.public_cycle_boundary(self.state), START.timestamp() + due * 60)
+                    self.assertTrue(state_writer.preserves_public_cycle(legacy, self.state))
+                    saved = copy.deepcopy(self.state)
+                    self.state = validate_state(validate_state(saved))
+                    self.assertEqual(self.tick({}, due + 5), Health.SKIPPED)
+                    self.assertEqual(self.state, saved)
+                    self.collect.assert_called_once()
+
+    def test_rejected_write_leaves_first_new_cycle_retryable(self):
+        original = dict(initialized(), mode="watch_public_sites", public_cycle=int(START.timestamp()) // 1200,
+                        public_scan_health="healthy")
+        self.now.return_value = START + timedelta(minutes=15)
+        self.collect.return_value = {"Rentry": []}
+        with patch.object(monitor, "load_state", side_effect=lambda _: (validate_state(original), False)), \
+                patch.object(monitor, "save_state", side_effect=[StateError("rejected"), None]) as save, \
+                patch.object(monitor, "write_result") as write:
+            with self.assertRaises(SystemExit):
+                monitor.main()
+            self.assertEqual(write.call_args.args[0].status, Health.FAILED)
+            monitor.main()
+            self.assertEqual(write.call_args.args[0].status, Health.DEGRADED)
+        self.assertEqual(save.call_count, 2)
+        self.assertEqual(save.call_args_list[0], save.call_args_list[1])
+        self.assertEqual(self.collect.call_count, 2)
+        self.send.assert_not_called()
+
+    def test_retry_during_legacy_overlap_preserves_health_and_history(self):
+        self.state.update(latest_webnovel=3226, public_cycle=int(START.timestamp()) // 1200 + 1,
+                          public_scan_health="healthy", mode="watch_public_sites")
+        self.state["pending_notification"] = notifications.pending_from_report(
+            3225, ChapterReport("NovelFull", 3226, "Lantern", SITES["NovelFull"].url))
+        original = copy.deepcopy(self.state)
+        with patch.object(monitor, "pending_due", return_value=True):
+            self.assertEqual(self.tick({}, 25), Health.SKIPPED)
+        self.collect.assert_not_called()
+        self.assertTrue(state_writer.preserves_public_cycle(original, self.state))
+        self.assertTrue(state_writer.preserves_pending_history(original, self.state))
+        self.tick({"FreeWebNovel": [listing()]}, 30)
+        self.send.assert_called_once()
+
     def test_cycle_interrupted_delayed_failed_and_recovered(self):
         self.collect.side_effect = InterruptedError
         with self.assertRaises(InterruptedError):
             self.tick({}, 12)
         self.assertIsNone(self.state["public_cycle"])
         self.collect.side_effect = None
-        self.assertEqual(self.tick({}, 19), Health.FAILED)
-        self.assertEqual(self.tick({}, 19), Health.FAILED)
-        self.assertEqual(self.tick({"Rentry": []}, 20), Health.DEGRADED)
-        self.assertEqual(self.tick({}, 29), Health.SKIPPED)
+        self.assertEqual(self.tick({}, 14), Health.FAILED)
+        self.assertEqual(self.tick({}, 14), Health.FAILED)
+        self.assertEqual(self.tick({"Rentry": []}, 15), Health.DEGRADED)
+        for minute in (19, 20, 29):
+            self.assertEqual(self.tick({}, minute), Health.SKIPPED)
         self.assertEqual(self.collect.call_count, 3)
         self.assertIsNone(watchdog.latest_success([dict(status="completed", conclusion="success", monitor_result="skipped",
                                                       updated_at=START.isoformat())]))
         self.assertEqual(watchdog.monitor_completion_result(dict(monitor_result="healthy", conclusion="failure")), "failed")
+
+    def test_cadence_specific_validation_and_authority_bounds(self):
+        state = dict(self.state, public_cycle=253402300799 // 900, public_cycle_seconds=900,
+                     public_scan_health="healthy", webnovel_success_cycle=config.MAX_WEBNOVEL_CYCLE)
+        self.assertEqual(validate_state(state), state)
+        for value in (None, False, 0, 900.0, "900", 300, 1200):
+            with self.subTest(seconds=value), self.assertRaises(StateError):
+                validate_state(dict(state, public_cycle_seconds=value))
+        for bad in (dict(state, public_cycle=state["public_cycle"] + 1),
+                    dict(state, public_cycle=None, public_scan_health=None),
+                    dict(state, webnovel_success_cycle=config.MAX_WEBNOVEL_CYCLE + 1),
+                    dict(self.state, public_cycle=config.MAX_WEBNOVEL_CYCLE + 1, public_scan_health="healthy")):
+            with self.assertRaises(StateError):
+                validate_state(bad)
+
+    def test_writer_checks_absolute_time_and_forbids_cadence_rollback(self):
+        old = dict(initialized(), mode="watch_public_sites", public_cycle=int(START.timestamp()) // 1200,
+                   public_scan_health="healthy")
+        new = dict(old, public_cycle=int(START.timestamp()) // 900, public_cycle_seconds=900)
+        later_old = dict(old, public_cycle=old["public_cycle"] + 1)
+        quarter = dict(new, public_cycle=new["public_cycle"] + 1)
+        half = dict(new, public_cycle=new["public_cycle"] + 2)
+        self.assertTrue(state_writer.monitor_artifact_superseded(new, old))
+        self.assertFalse(state_writer.monitor_artifact_superseded(new, dict(old, public_cycle=new["public_cycle"])))
+        with TemporaryDirectory() as tmp:
+            current, artifact = (Path(tmp) / name for name in ("current", "artifact"))
+            for before, after, leased, stale in (
+                (later_old, quarter, "conflicting", "conflicting"),
+                (later_old, half, "applicable", "conflicting"),
+                (new, later_old, "conflicting", "conflicting"),
+                (new, old, "conflicting", "superseded"),
+                (old, new, "conflicting", "superseded"),
+                (new, dict(new, public_scan_health="failed"), "conflicting", "conflicting"),
+                (new, dict(new, mode="watch_webnovel"), "applicable", "conflicting"),
+                (new, dict(old, mode="watch_webnovel"), "conflicting", "conflicting"),
+            ):
+                current.write_text(json.dumps(before))
+                artifact.write_text(json.dumps(after))
+                for base, expected in ((state_writer.sha256_file(current), leased), ("0" * 64, stale)):
+                    actual = state_writer.classify_artifact(
+                        "state/state.json", current, validate_state(before),
+                        artifact, validate_state(after), {"base_sha256": base},
+                    )
+                    self.assertEqual(actual, expected)
+        pending = notifications.pending_from_report(
+            3225, ChapterReport("NovelFull", 3226, "Lantern", SITES["NovelFull"].url))
+        held = validate_state(dict(old, latest_webnovel=3226,
+                                   pending_notification=dict(pending, conflicted_chapters=[3226])))
+        retry = validate_state(dict(new, latest_webnovel=3226, pending_notification=pending))
+        self.assertFalse(state_writer.preserves_pending_history(held, retry))
+        self.assertTrue(state_writer.preserves_pending_history(held, dict(retry, public_cycle=quarter["public_cycle"])))
 
     def test_empty_inventory_fails(self):
         with patch.object(monitor, "PUBLIC_SITES", ()):
@@ -411,10 +583,11 @@ class PublicTests(unittest.TestCase):
             self.assertEqual(self.tick({}, 20), Health.FAILED)
             self.send.side_effect = None
             self.assertEqual(self.tick({"FreeWebNovel": [listing()]}, 40), Health.DEGRADED)
-            self.tick({}, 45)
+            self.assertEqual(self.tick({}, 44), Health.SKIPPED)
+            self.tick({"FreeWebNovel": [listing()]}, 45)
             self.tick({"FreeWebNovel": [listing()]}, 60)
-        self.assertEqual(self.collect.call_count, 4)
-        self.assertEqual([call.args[0] for call in self.collect.call_args_list], [ENABLED] * 4)
+        self.assertEqual(self.collect.call_count, 5)
+        self.assertEqual([call.args[0] for call in self.collect.call_args_list], [ENABLED] * 5)
         self.assertEqual(self.send.call_count, 3)
         self.assertEqual(self.state["latest_seen"], 3226)
 

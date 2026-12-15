@@ -137,10 +137,21 @@ includes the visible heading, labels and body. The outer array contains the
 version, chapter, canonical URL, anchor chapter, anchor type, anchor value and
 hexadecimal inner digest, in that order. Only the outer digest and its binding
 fields are persisted. Formatting that preserves those inputs is tolerated.
-Changed text, destinations or anchor fields break the match. A matching digest
-can resume a previously verified chain only after fresh publication,
-contradiction and reciprocal-link checks. An explicitly labelled new page may
-start a fresh chain. There is no historical backscan.
+A matching digest can resume a previously verified chain only after fresh
+publication, contradiction and reciprocal-link checks.
+
+There is one compatibility check for a version 1 mismatch. A visible forward
+link can change from `Nss` to `N Title` at the same canonical destination.
+The number must identify the immediate successor and the title must match its
+freshly verified heading. The parser reconstructs only that link's former
+`Nss` label and requires the complete historical fingerprint to match exactly.
+It checks numbered navigation titles against available adjacent headings and
+trusted titles in both directions. Changed prose, a different destination or
+anchor, a hidden link or a contradictory title cannot pass this check. New
+checkpoints still hash the actual visible text. No extra requests are needed.
+
+An explicitly labelled new page may start a fresh chain. There is no historical
+backscan.
 
 ## Ordinary monitoring integration
 

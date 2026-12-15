@@ -9,8 +9,8 @@ production request to it.
 ## Scheduling and health
 
 The existing five-minute external trigger and Ubuntu 24.04 checker remain in use.
-The first run to start the scan in each UTC interval beginning at minute 00,
-20 or 40 takes that interval. A delayed run can use the rest of the interval.
+Public scans run once per 15-minute UTC interval. The intervals begin at
+minutes 00, 15, 30 and 45. A delayed run can start anywhere in the interval.
 A scan crossing a boundary records only its starting cycle. The next invocation
 can check the next cycle. Missing intervals are never recorded as completed.
 
@@ -24,7 +24,7 @@ discards incomplete output. No suppression counter prevents a scheduled check.
 An empty inventory fails configuration.
 
 The workflow serializes the checker and writer together. Only completed
-collection can set `public_cycle` and `public_scan_health`. An interrupted scan
+collection can record a new cycle and its health. An interrupted scan
 or rejected write leaves the persisted cycle available for retry. One state
 update per completed cycle records the outcome even if nothing changed.
 Same-cycle runs can retry a due notification without scanning or making
@@ -32,6 +32,18 @@ routine timing writes. They return `skipped` or preserve failure visibility.
 The watchdog counts healthy and degraded completed checks. It excludes skips,
 failed deliveries and unsuccessful writer runs. Its five-hour threshold,
 verification, grace and repeat intervals are unchanged.
+
+New scans store the epoch interval number in `public_cycle`, its duration in
+`public_cycle_seconds` (900) and the outcome in `public_scan_health`. An absent
+duration on a recorded cycle means 1,200 seconds. The monitor and writer compare
+the products of the cycle numbers and their respective durations. They retain
+the original boundary and health through skips, retries and policy switches.
+For example, a legacy scan at minute 20 covers a run at minute 25. The first
+eligible new boundary is minute 30. A scan at minute 40 allows the next one at
+45. Only a clock reading before the saved boundary indicates regression.
+The first completed new scan writes the duration. The writer rejects attempts
+to move history backward, change health at the same boundary or remove the
+duration. No separate migration write or scheduler change is needed.
 
 A verified unchanged listing or recognized unpublished page is usable.
 Partial failures degrade a scan. No usable check fails it. The next interval
@@ -61,7 +73,9 @@ The [consecutive page check](targeted-public-source.md) runs independently
 with at most four candidates and one predecessor. It stops at a gap and can
 retain a verified prefix. An unlabeled page needs reciprocal navigation and
 a verified predecessor. A saved fingerprint can authenticate only its exact
-chapter. If peers advance first, the older checkpoint remains stored. A new
+chapter. A forward placeholder can become a numbered title when the destination
+heading agrees and reconstructing the placeholder reproduces the exact saved
+fingerprint. If peers advance first, the older checkpoint remains stored. A new
 anchor needs a verified series label or a freshly verified predecessor matching
 the trusted baseline title. Without that evidence discovery fails closed.
 The monitor never moves a fingerprint to a different chapter.

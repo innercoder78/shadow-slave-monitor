@@ -7,7 +7,7 @@ I find it much better than repeatedly refreshing several websites whenever new c
 ## HOW DOES IT WORK?
 
 Production monitors public chapter availability. The five-minute trigger is
-unchanged. The first run in each 20-minute UTC cycle starts one independent
+unchanged. The first run in each 15-minute UTC cycle starts one independent
 process for every enabled entry in `PUBLIC_SITES`. All checks finish, fail or
 time out before any new or due notification is sent.
 

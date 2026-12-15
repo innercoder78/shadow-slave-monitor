@@ -15,7 +15,10 @@ from typing import Any, Literal
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from shadow_slave_monitor.state_manager import StateError, initial_state, atomic_write_json, retire_legacy_navigation, validate_state, validate_watchdog_state  # noqa: E402
+from shadow_slave_monitor.state_manager import (  # noqa: E402
+    StateError, atomic_write_json, initial_state, public_cycle_boundary,
+    retire_legacy_navigation, validate_state, validate_watchdog_state,
+)
 from shadow_slave_monitor.config import SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT  # noqa: E402
 from shadow_slave_monitor.public_evidence import pending_history  # noqa: E402
 from shadow_slave_monitor.timeutil import parse_iso_datetime  # noqa: E402
@@ -207,6 +210,8 @@ def timestamp_not_older(current: Any, artifact: Any) -> bool:
 def monitor_artifact_superseded(current: dict[str, Any], artifact: dict[str, Any]) -> bool:
     if current == artifact:
         return True
+    if public_cycle_boundary(current) != public_cycle_boundary(artifact):
+        return False
     # Counters can increase or reset without any chapter advancing. Chapter
     # maxima and updated_at cannot establish causality for these transitions.
     # A stale artifact with different authority history is a conflict, never an
@@ -214,7 +219,7 @@ def monitor_artifact_superseded(current: dict[str, Any], artifact: dict[str, Any
     # transitions, including recovery at the same confirmed chapter.
     for key, default in (("webnovel_failures", 0), ("webnovel_failure_cycle", None),
                          ("webnovel_success_cycle", None),
-                         ("public_cycle", None), ("public_scan_health", None),
+                         ("public_scan_health", None),
                          ("public_checkpoint", None), ("public_provenance", None),
                          ("emergency_last_check_ok", None), ("emergency_provenance", None)):
         if current.get(key, default) != artifact.get(key, default):
@@ -373,11 +378,22 @@ def fetch_and_reset_main() -> None:
     assert_worktree_clean()
 
 
+def preserves_public_cycle(current: dict, artifact: dict) -> bool:
+    """Even a leased retry or policy switch must preserve completed scan history."""
+    old = public_cycle_boundary(current)
+    new = public_cycle_boundary(artifact)
+    if old == new:
+        return (current.get("public_cycle_seconds") == artifact.get("public_cycle_seconds")
+                and current.get("public_scan_health") == artifact.get("public_scan_health"))
+    return (artifact.get("mode") == "watch_public_sites" and new is not None
+            and (old is None or new > old) and "public_cycle_seconds" in artifact)
+
+
 def preserves_pending_history(current: dict, artifact: dict) -> bool:
     """Bind retained attribution to the leased state, even on immediate delivery."""
     old = current.get("pending_notification") or {}
     new = artifact.get("pending_notification") or {}
-    if (current.get("public_cycle") == artifact.get("public_cycle")
+    if (public_cycle_boundary(current) == public_cycle_boundary(artifact)
             and old.get("conflicted_chapters") != new.get("conflicted_chapters")):
         return False
     before = old.get("public_provenance")
@@ -408,16 +424,15 @@ def classify_artifact(state_file: str, current_path: Path, current_state: dict[s
     artifact_hash = sha256_file(artifact_state_path)
     base_hash = metadata["base_sha256"]
     if current_hash == base_hash:
+        if state_file == "state/state.json" and not preserves_public_cycle(current_state, artifact_state):
+            return "conflicting"
         if state_file == "state/state.json" and artifact_state.get("mode") == "watch_public_sites":
-            old_cycle = current_state.get("public_cycle")
-            new_cycle = artifact_state.get("public_cycle")
             delivered = current_state.get("latest_seen")
             baseline = pending_range(current_state)[1] or delivered
             latest = pending_range(artifact_state)[1] or artifact_state.get("latest_seen")
             if not preserves_pending_history(current_state, artifact_state):
                 return "conflicting"
-            if (old_cycle is not None and (new_cycle is None or new_cycle < old_cycle)
-                    or (artifact_state.get("latest_seen") or 0) < (delivered or 0)
+            if ((artifact_state.get("latest_seen") or 0) < (delivered or 0)
                     or (latest or 0) < (baseline or 0)
                     or baseline and latest > baseline + SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT
                     or any(current_state.get(key) != artifact_state.get(key)

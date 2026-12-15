@@ -29,7 +29,9 @@ class OperatingPolicy(Enum):
 
 
 OPERATING_POLICY = OperatingPolicy.PUBLIC
-PUBLIC_CHECK_INTERVAL = timedelta(minutes=20)
+PUBLIC_CHECK_INTERVAL = timedelta(minutes=15)
+PUBLIC_CYCLE_SECONDS = int(PUBLIC_CHECK_INTERVAL.total_seconds())
+LEGACY_PUBLIC_CYCLE_SECONDS = 1200
 PUBLIC_SCAN_TIMEOUT_SECONDS = 240
 
 WEBNOVEL_CATALOG_URL = "https://www.webnovel.com/book/22196546206090805/catalog"
