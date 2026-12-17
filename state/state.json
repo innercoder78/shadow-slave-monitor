@@ -1,7 +1,7 @@
 {
-  "latest_seen": 3272,
-  "latest_title": "Family Bonds",
-  "latest_url": "https://rentry.co/",
+  "latest_seen": 3273,
+  "latest_title": "All Under Heaven",
+  "latest_url": "https://t.me/s/shadow_slave_fastes",
   "latest_webnovel": 3266,
   "latest_webnovel_title": "Four Invasions",
   "mode": "watch_public_sites",
@@ -30,22 +30,13 @@
     }
   },
   "public_provenance": {
-    "baseline": 3271,
+    "baseline": 3272,
     "evidence": [
       {
-        "source": "Rentry",
-        "chapter": 3272,
-        "title": "Family Bonds",
-        "url": "https://rentry.co/3272ss",
-        "checkpoint": {
-          "version": 1,
-          "chapter": 3272,
-          "url": "https://rentry.co/3272ss",
-          "anchor_chapter": 3271,
-          "anchor_type": "matched_title",
-          "anchor_value": "Raiding Party",
-          "digest": "bac808e59893f2339d26dab87450e1ae673c41e293a6190c620a41d2f631e84e"
-        }
+        "source": "Telegram",
+        "chapter": 3273,
+        "title": "All Under Heaven",
+        "url": "https://telegra.ph/3273-All-Under-Heaven-12-17"
       }
     ]
   },
@@ -58,8 +49,8 @@
     "anchor_value": "Raiding Party",
     "digest": "bac808e59893f2339d26dab87450e1ae673c41e293a6190c620a41d2f631e84e"
   },
-  "public_cycle": 1997193,
+  "public_cycle": 1997194,
   "public_scan_health": "degraded",
-  "updated_at": "2026-12-17T02:15:27+00:00",
+  "updated_at": "2026-12-17T02:30:29+00:00",
   "public_cycle_seconds": 900
 }
