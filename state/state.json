@@ -1,7 +1,7 @@
 {
-  "latest_seen": 3273,
-  "latest_title": "All Under Heaven",
-  "latest_url": "https://t.me/s/shadow_slave_fastes",
+  "latest_seen": 3275,
+  "latest_title": "Invincible",
+  "latest_url": "https://rentry.co/",
   "latest_webnovel": 3266,
   "latest_webnovel_title": "Four Invasions",
   "mode": "watch_public_sites",
@@ -30,27 +30,51 @@
     }
   },
   "public_provenance": {
-    "baseline": 3272,
+    "baseline": 3273,
     "evidence": [
       {
-        "source": "Telegram",
-        "chapter": 3273,
-        "title": "All Under Heaven",
-        "url": "https://telegra.ph/3273-All-Under-Heaven-12-17"
+        "source": "Rentry",
+        "chapter": 3274,
+        "title": "Testing the Waters",
+        "url": "https://rentry.co/3274ss",
+        "checkpoint": {
+          "version": 1,
+          "chapter": 3274,
+          "url": "https://rentry.co/3274ss",
+          "anchor_chapter": 3273,
+          "anchor_type": "matched_title",
+          "anchor_value": "All Under Heaven",
+          "digest": "fded3e45457c8748da40ae453b8c6521ce4808d1af58d0870e9376979fcf4df9"
+        }
+      },
+      {
+        "source": "Rentry",
+        "chapter": 3275,
+        "title": "Invincible",
+        "url": "https://rentry.co/3275ss",
+        "checkpoint": {
+          "version": 1,
+          "chapter": 3275,
+          "url": "https://rentry.co/3275ss",
+          "anchor_chapter": 3273,
+          "anchor_type": "matched_title",
+          "anchor_value": "All Under Heaven",
+          "digest": "e21a071141c09168e113903ea1e7887def176cea73c29b005343b4997a2a1891"
+        }
       }
     ]
   },
   "public_checkpoint": {
     "version": 1,
-    "chapter": 3272,
-    "url": "https://rentry.co/3272ss",
-    "anchor_chapter": 3271,
+    "chapter": 3275,
+    "url": "https://rentry.co/3275ss",
+    "anchor_chapter": 3273,
     "anchor_type": "matched_title",
-    "anchor_value": "Raiding Party",
-    "digest": "bac808e59893f2339d26dab87450e1ae673c41e293a6190c620a41d2f631e84e"
+    "anchor_value": "All Under Heaven",
+    "digest": "e21a071141c09168e113903ea1e7887def176cea73c29b005343b4997a2a1891"
   },
-  "public_cycle": 1997379,
+  "public_cycle": 1997380,
   "public_scan_health": "degraded",
-  "updated_at": "2026-12-19T00:45:20+00:00",
+  "updated_at": "2026-12-19T01:00:53+00:00",
   "public_cycle_seconds": 900
 }
