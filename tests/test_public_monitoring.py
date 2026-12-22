@@ -20,7 +20,7 @@ from shadow_slave_monitor.models import ChapterReport, Health, RunResult
 from shadow_slave_monitor.public_evidence import SITES
 from shadow_slave_monitor.public_scan import Baseline, check_source, collect
 from shadow_slave_monitor.state_manager import StateError, initial_state, validate_state
-from test_checkpoint_navigation import NEXT, SAVED, UPDATED
+from test_checkpoint_navigation import EDITED, NEXT, SAVED
 from test_emergency_fallback import START, active, initialized, message
 from test_state_writer import state_writer
 from test_structured_releases import OBSERVED
@@ -265,7 +265,7 @@ class PublicTests(unittest.TestCase):
                 self.state = validate_state(dict(initialized(), latest_seen=3270, latest_title="Scorched Earth",
                     latest_url=SITES["Rentry"].url, emergency_provenance=history, public_checkpoint=SAVED))
                 with self.assertRaises(parsers.ParseError):
-                    self.pages([NEXT, UPDATED.replace("fresh bread", "warm bread")])
+                    self.pages([NEXT, EDITED.replace("Scorched Earth", "Wrong Heading")])
                 peer = {"Telegram": [listing(3271, "Raiding Party", "Telegram")]}
                 self.tick(peer if peer_first else {})
                 self.state = validate_state(json.loads(json.dumps(self.state)))
@@ -274,7 +274,7 @@ class PublicTests(unittest.TestCase):
                     self.assertEqual(Baseline.from_state(self.state).checkpoint, ())
                     rows = self.pages([placeholder(3272)])
                 else:
-                    rows = self.pages([NEXT, UPDATED, placeholder(3272)])
+                    rows = self.pages([NEXT, EDITED, placeholder(3272)])
                 self.tick({"Rentry": rows}, 15)
                 self.send.assert_called_once()
                 self.assertEqual(self.state["latest_seen"], 3271)
@@ -282,12 +282,35 @@ class PublicTests(unittest.TestCase):
                 if not peer_first:
                     row = self.state["public_provenance"]["evidence"][0]
                     self.assertEqual(self.state["public_checkpoint"], row["checkpoint"])
-                    self.assertEqual(self.state["public_checkpoint"]["anchor_chapter"], 3268)
-                rows = self.pages([page(3272, "Later"), NEXT, placeholder(3273)])
+                    self.assertEqual(self.state["public_checkpoint"]["anchor_chapter"], 3270)
+                edited_next = NEXT.replace("fresh bread", "warm bread").replace("Next chapter", "3272 Later")
+                rows = self.pages([page(3272, "Later"), edited_next, placeholder(3273)])
                 self.tick({"Rentry": rows}, 30)
                 self.assertEqual([call.args[2].chapter for call in self.send.call_args_list], [3271, 3272])
                 self.assertEqual(self.state["emergency_provenance"], history)
-                self.assertEqual(self.state["public_checkpoint"]["anchor_chapter"], 3271 if peer_first else 3268)
+                self.assertEqual(self.state["public_checkpoint"]["anchor_chapter"], 3271)
+
+    def test_pending_hold_and_original_evidence_survive_fresh_verification(self):
+        first = page(3226, "Lantern", "Shadow Slave")
+        rows = self.pages([first, placeholder(3227)])
+        original = copy.deepcopy(rows[0])
+        self.send.side_effect = notifications.NotificationDeliveryError("timeout")
+        self.tick({"Rentry": rows})
+        self.send.side_effect = None
+        with patch.object(monitor, "pending_due", return_value=True):
+            edited = first.replace("fresh bread", "warm bread")
+            later = page(3227, "Later")
+            result = self.pages([later, edited, placeholder(3228)])
+            self.tick({"Rentry": result, "Telegram": [listing(3226, "Different", "Telegram")]}, 15)
+            self.send.assert_called_once()
+            self.assertEqual(self.state["pending_notification"]["conflicted_chapters"], [3226])
+            self.assertEqual(self.state["public_checkpoint"], original["checkpoint"])
+            self.state = state_writer.validate_state(json.loads(json.dumps(self.state)))
+            self.tick({"Rentry": self.pages([later, edited, placeholder(3228)])}, 30)
+        self.assertIsNone(self.state["pending_notification"])
+        self.assertEqual(self.state["public_provenance"]["evidence"], [original, result["evidence"][0]])
+        self.assertEqual(self.state["public_checkpoint"], result["evidence"][0]["checkpoint"])
+        self.assertEqual([c.args[2].chapter for c in self.send.call_args_list], [3226, 3227])
 
     def test_distinct_endpoints_and_accurate_coverage(self):
         rows = self.pages([page(3226, "Lantern"), page(3225, "Baseline"), page(3227, "Later"), placeholder(3228)])

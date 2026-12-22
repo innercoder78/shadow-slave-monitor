@@ -153,6 +153,31 @@ checkpoints still hash the actual visible text. No extra requests are needed.
 An explicitly labelled new page may start a fresh chain. There is no historical
 backscan.
 
+## Fresh continuity in public monitoring
+
+When neither historical fingerprint check succeeds, public monitoring can
+establish a new anchor for the immediate successor. This requires a valid v1
+checkpoint bound to the delivered or pending baseline chapter and its exact URL.
+The checker uses the two pages already fetched for this scan. Each must pass
+the usual publication, visible heading, body, canonical URL and metadata checks.
+
+The baseline heading must agree with the trusted title for that chapter. If the
+stored title is absent, only an independently visible series label can establish
+a fresh baseline. Both pages must visibly link to each other at the canonical
+adjacent URLs. A titled reciprocal link needs a matching destination heading.
+A number-only heading remains eligible when the reciprocal link asserts no
+title. A titled backward link from the baseline must also agree with a stored
+matched-title anchor for that adjacent chapter, when available. Conflicting
+identity, conflicting titles, hidden or ambiguous navigation, unsafe links,
+unpublished pages and failed requests cannot establish fresh continuity.
+
+The successor receives a v1 checkpoint over its own observed content, with the
+baseline chapter and its matched title or explicit series label as the anchor.
+The logs distinguish a historical fingerprint mismatch from fresh verification.
+The historical checkpoint describes its original observation. Fresh verification
+does not prove the earlier chapter body was unchanged. Pending disputes and
+cross-source comparisons still apply before delivery.
+
 ## Ordinary monitoring integration
 
 A single-chapter notification uses the verified target number for the direct

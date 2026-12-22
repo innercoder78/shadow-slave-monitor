@@ -75,7 +75,18 @@ retain a verified prefix. An unlabeled page needs reciprocal navigation and
 a verified predecessor. A saved fingerprint can authenticate only its exact
 chapter. A forward placeholder can become a numbered title when the destination
 heading agrees and reconstructing the placeholder reproduces the exact saved
-fingerprint. If peers advance first, the older checkpoint remains stored. A new
+fingerprint.
+
+If both historical checks miss, public monitoring can verify continuity afresh.
+It validates the checkpoint binding, the current baseline page and its immediate
+successor. Both pages must contain published content and visible canonical links
+to each other. The baseline heading must match its trusted stored title, or a
+visible series label must establish identity when the title is absent. Each
+titled reciprocal link needs a matching destination heading. A successful scan
+stores a checkpoint for the successor anchored to the freshly verified baseline.
+This establishes present continuity. The earlier chapter body may have changed.
+
+If peers advance first, the older checkpoint remains stored. A new
 anchor needs a verified series label or a freshly verified predecessor matching
 the trusted baseline title. Without that evidence discovery fails closed.
 The monitor never moves a fingerprint to a different chapter.

@@ -106,8 +106,14 @@ class PublicVisibilityTests(unittest.TestCase):
                 rows = result["evidence"] if baseline.pending_first else result
                 self.assertEqual([r["chapter"] for r in rows], [3227])
                 self.assertEqual(rows[0]["checkpoint"]["anchor_chapter"], 3226)
+                edited = FIRST.replace("fresh bread", "warm bread")
+                result = self.scan(resumed, page(3227, "Later"), edited, placeholder(3228))
+                self.requested(3227, 3226, 3228)
+                rows = result["evidence"] if baseline.pending_first else result
+                self.assertEqual(rows[0]["checkpoint"]["anchor_type"], "label")
+                self.assertEqual(rows[0]["checkpoint"]["anchor_chapter"], 3226)
                 with self.assertRaises(parsers.ParseError):
-                    self.scan(resumed, page(3227, "Later"), FIRST.replace("fresh bread", "warm bread"))
+                    self.scan(resumed, page(3227, "Later"), edited.replace("<h2>", "<h2 inert>"))
                 self.requested(3227, 3226)
 
     def test_legacy_target_and_emergency_checks_keep_their_existing_contract(self):

@@ -2179,6 +2179,7 @@ class _RentryPage:
     previous_title: str | None
     next_title: str | None
     placeholder_digest: str | None
+    hidden_navigation: bool
 
     def checkpoint(self, anchor: tuple[int, str, str]) -> dict:
         number, kind, value = anchor
@@ -2217,6 +2218,46 @@ def _check_navigation_title(label: str | None, title: str | None) -> None:
         raise ParseError("chapter_heading_conflict")
 
 
+def _resume_rentry_anchor(
+    previous: _RentryPage, candidate: _RentryPage, baseline_title: str | None,
+    checkpoint: dict, *, public_scan: bool,
+) -> tuple[int, str, str]:
+    """Both pages have passed publication checks and link to each other."""
+    anchor = (checkpoint["anchor_chapter"], checkpoint["anchor_type"], checkpoint["anchor_value"])
+    if anchor[0] == previous.chapter - 1 and anchor[1] == "matched_title":
+        _check_navigation_title(previous.previous_title, anchor[2])
+    if previous.matches_checkpoint(checkpoint, anchor):
+        return anchor
+    if not public_scan:
+        raise ParseError("historical_fingerprint_mismatch")
+
+    # Rebind the successor to today's verified baseline. The old checkpoint
+    # still describes the earlier observation, even if we can resume discovery.
+    logging.warning("Historical fingerprint mismatch at chapter %d.", previous.chapter)
+    if anchor[1] == "matched_title" and (not valid_title(anchor[2]) or is_non_chapter_title(anchor[2])):
+        raise ParseError("invalid_checkpoint_binding")
+    if previous.hidden_navigation or candidate.hidden_navigation:
+        raise ParseError("fresh_continuity_hidden_navigation")
+    if not valid_title(previous.title) or not valid_title(candidate.title):
+        raise ParseError("fresh_continuity_title_conflict")
+    if baseline_title is not None:
+        if (not valid_title(baseline_title) or not previous.title
+                or _normalized_title(previous.title) != _normalized_title(baseline_title)):
+            raise ParseError("fresh_continuity_title_conflict")
+    elif not previous.explicit_identity:
+        raise ParseError("fresh_continuity_missing_baseline_title")
+    for label, heading in ((previous.next_title, candidate.title), (candidate.previous_title, previous.title)):
+        if label and _normalized_title(label) != _normalized_title(heading):
+            raise ParseError("fresh_continuity_title_conflict")
+
+    if previous.explicit_identity:
+        fresh = (previous.chapter, "label", "Shadow Slave")
+    else:
+        fresh = (previous.chapter, "matched_title", previous.title)
+    logging.warning("Fresh continuity verified for chapters %d and %d.", previous.chapter, candidate.chapter)
+    return fresh
+
+
 def _rentry_content_digest(article, title, identity, navigation) -> str:
     visible = " ".join(article.get_text(" ", strip=True).split())
     content = json.dumps([title, identity, visible, sorted(navigation)], separators=(",", ":"))
@@ -2240,6 +2281,12 @@ def _published_rentry_page(
         raise ReadingDestinationConflict("chapter_page_confirmation_failed")
     if len(canonicals) != 1 or canonicals[0].get("href") != url:
         raise ParseError("chapter_page_confirmation_failed")
+    # Filtering below removes hidden links from the historical fingerprint.
+    # Remember them so a duplicate or unsafe link cannot disappear during fresh verification.
+    hidden_navigation = public_scan and any(
+        not link["href"].startswith("#") and not _public_visible(link)
+        for link in soup.select(".entry-text article a[href]")
+    )
     # Exclude content that cannot supply visible chapter evidence.
     for node in list(soup.select("script, style, template, noscript, nav, footer, aside, [hidden], [aria-hidden='true']")):
         if node.parent is not None:
@@ -2401,7 +2448,7 @@ def _published_rentry_page(
         if not title and (not template_shape or navigation != adjacent_urls):
             raise ParseError("series_identity_mismatch")
     return _RentryPage(expected_chapter, title, identity, frozenset(navigation), content_digest,
-                       previous_title, next_title, placeholder_digest)
+                       previous_title, next_title, placeholder_digest, hidden_navigation)
 
 
 def parse_rentry_chapter_page(
@@ -2434,11 +2481,14 @@ def parse_rentry_chapter_page(
     return page.report("Rentry:verified_target")
 
 
-def _rentry_candidate_html(site: SourceConfig, url: str) -> str | None:
+def _fetch_rentry_page(site: SourceConfig, url: str, *, predecessor: bool = False) -> str | None:
     try:
         return _fetch_source_html(site, url, allow_redirects=False)
     except requests.HTTPError as exc:
         if exc.response is not None and exc.response.status_code == 404 and exc.response.url == url:
+            if predecessor:
+                logging.warning("Continuity predecessor missing.")
+                raise
             return None
         raise
 
@@ -2451,7 +2501,7 @@ def check_rentry(
     if expected_chapter is None:
         return None
     url = rentry_chapter_url(expected_chapter)
-    html = _rentry_candidate_html(site, url)
+    html = _fetch_rentry_page(site, url)
     if html is None:
         return None
     try:
@@ -2481,7 +2531,7 @@ def check_rentry_emergency(
     if baseline == MAX_CHAPTER:
         raise ParseError("chapter_data_invalid")
     if checkpoint is not None and not valid_checkpoint(checkpoint, baseline):
-        raise ParseError("series_identity_mismatch")
+        raise ParseError("invalid_checkpoint_binding")
     # Both pages must pass public visibility checks before a changed label
     # can corroborate a saved fingerprint, including during emergency resume.
     verify_visibility = public_scan or checkpoint is not None
@@ -2491,7 +2541,7 @@ def check_rentry_emergency(
     for number in range(baseline + 1, min(baseline + RENTRY_EMERGENCY_LIMIT, MAX_CHAPTER) + 1):
         url = rentry_chapter_url(number)
         try:
-            html = _rentry_candidate_html(site, url)
+            html = _fetch_rentry_page(site, url)
             if html is None:
                 break
             page = _published_rentry_page(
@@ -2505,18 +2555,20 @@ def check_rentry_emergency(
             else:
                 prior_url = rentry_chapter_url(number - 1)
                 if prior_url not in page.navigation:
-                    raise ParseError("series_identity_mismatch")
+                    raise ParseError("reciprocal_navigation_missing")
                 if previous is None:
                     # Only the first unlabelled page can need an additional GET.
                     # An exact 404 here is an unverifiable anchor, not a clean candidate miss.
-                    prior_html = _fetch_source_html(site, prior_url, allow_redirects=False)
+                    prior_html = _fetch_rentry_page(site, prior_url, predecessor=True)
                     previous = _published_rentry_page(
                         prior_html, prior_url, baseline, None if compare_pending else baseline_title,
                         emergency=True, public_scan=verify_visibility,
                         successor_title=page.title if checkpoint else None,
                     )
-                    if previous is None or url not in previous.navigation:
-                        raise ParseError("series_identity_mismatch")
+                    if previous is None:
+                        raise ParseError("continuity_predecessor_missing")
+                    if url not in previous.navigation:
+                        raise ParseError("reciprocal_navigation_missing")
                     predecessor = None
                     if compare_pending and previous.title:
                         different = baseline_title and title_key(previous.title) != title_key(baseline_title)
@@ -2532,11 +2584,8 @@ def check_rentry_emergency(
                         elif different:
                             raise ReadingDestinationConflict("chapter_heading_conflict")
                     if checkpoint is not None:
-                        anchor = (checkpoint["anchor_chapter"], checkpoint["anchor_type"], checkpoint["anchor_value"])
-                        if anchor[0] == baseline - 1 and anchor[1] == "matched_title":
-                            _check_navigation_title(previous.previous_title, anchor[2])
-                        if not previous.matches_checkpoint(checkpoint, anchor):
-                            raise ParseError("series_identity_mismatch")
+                        anchor = _resume_rentry_anchor(previous, page, baseline_title, checkpoint,
+                                                       public_scan=public_scan)
                     elif previous.explicit_identity:
                         anchor = (baseline, "label", "Shadow Slave")
                     elif previous.title and _normalized_title(previous.title) == _normalized_title(baseline_title):
@@ -2546,7 +2595,7 @@ def check_rentry_emergency(
                     if predecessor:
                         verified.append(predecessor)
                 elif url not in previous.navigation:
-                    raise ParseError("series_identity_mismatch")
+                    raise ParseError("reciprocal_navigation_missing")
             if number == baseline + 1:
                 _check_navigation_title(page.previous_title, baseline_title)
             if previous:
