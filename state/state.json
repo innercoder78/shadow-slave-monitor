@@ -1,6 +1,6 @@
 {
-  "latest_seen": 3279,
-  "latest_title": "Sons of War",
+  "latest_seen": 3280,
+  "latest_title": "Life and Death",
   "latest_url": "https://t.me/s/shadow_slave_fastes",
   "latest_webnovel": 3266,
   "latest_webnovel_title": "Four Invasions",
@@ -30,42 +30,42 @@
     }
   },
   "public_provenance": {
-    "baseline": 3278,
+    "baseline": 3279,
     "evidence": [
       {
         "source": "Telegram",
-        "chapter": 3279,
-        "title": "Sons of War",
-        "url": "https://telegra.ph/3279-Sons-of-War-12-23"
+        "chapter": 3280,
+        "title": "Life and Death",
+        "url": "https://telegra.ph/3280-Life-and-Death-12-23"
       },
       {
         "source": "Rentry",
-        "chapter": 3279,
-        "title": "Sons of War",
-        "url": "https://rentry.co/3279ss",
+        "chapter": 3280,
+        "title": "Life and Death",
+        "url": "https://rentry.co/3280ss",
         "checkpoint": {
           "version": 1,
-          "chapter": 3279,
-          "url": "https://rentry.co/3279ss",
+          "chapter": 3280,
+          "url": "https://rentry.co/3280ss",
           "anchor_chapter": 3278,
           "anchor_type": "matched_title",
           "anchor_value": "Grand Finale",
-          "digest": "47ac9389a189c8b5baf85a40e9e8ae409ac7ed3d3d93e07803098b85cd5ca120"
+          "digest": "73c244d06cec0588e88fe28c3322614529eee0458425a77c992bbb73c5b7a5e5"
         }
       }
     ]
   },
   "public_checkpoint": {
     "version": 1,
-    "chapter": 3279,
-    "url": "https://rentry.co/3279ss",
+    "chapter": 3280,
+    "url": "https://rentry.co/3280ss",
     "anchor_chapter": 3278,
     "anchor_type": "matched_title",
     "anchor_value": "Grand Finale",
-    "digest": "47ac9389a189c8b5baf85a40e9e8ae409ac7ed3d3d93e07803098b85cd5ca120"
+    "digest": "73c244d06cec0588e88fe28c3322614529eee0458425a77c992bbb73c5b7a5e5"
   },
-  "public_cycle": 1997827,
+  "public_cycle": 1997828,
   "public_scan_health": "degraded",
-  "updated_at": "2026-12-23T16:45:22+00:00",
+  "updated_at": "2026-12-23T17:00:42+00:00",
   "public_cycle_seconds": 900
 }
