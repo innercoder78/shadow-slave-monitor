@@ -1,7 +1,7 @@
 {
-  "latest_seen": 3280,
-  "latest_title": "Life and Death",
-  "latest_url": "https://t.me/s/shadow_slave_fastes",
+  "latest_seen": 3281,
+  "latest_title": "Marching Legions",
+  "latest_url": "https://rentry.co/",
   "latest_webnovel": 3266,
   "latest_webnovel_title": "Four Invasions",
   "mode": "watch_public_sites",
@@ -30,42 +30,36 @@
     }
   },
   "public_provenance": {
-    "baseline": 3279,
+    "baseline": 3280,
     "evidence": [
       {
-        "source": "Telegram",
-        "chapter": 3280,
-        "title": "Life and Death",
-        "url": "https://telegra.ph/3280-Life-and-Death-12-23"
-      },
-      {
         "source": "Rentry",
-        "chapter": 3280,
-        "title": "Life and Death",
-        "url": "https://rentry.co/3280ss",
+        "chapter": 3281,
+        "title": "Marching Legions",
+        "url": "https://rentry.co/3281ss",
         "checkpoint": {
           "version": 1,
-          "chapter": 3280,
-          "url": "https://rentry.co/3280ss",
+          "chapter": 3281,
+          "url": "https://rentry.co/3281ss",
           "anchor_chapter": 3278,
           "anchor_type": "matched_title",
           "anchor_value": "Grand Finale",
-          "digest": "73c244d06cec0588e88fe28c3322614529eee0458425a77c992bbb73c5b7a5e5"
+          "digest": "1922d5b7939fbcdd6b986523c185a6c4e40c77499fcdedd715a4006f68a09a8b"
         }
       }
     ]
   },
   "public_checkpoint": {
     "version": 1,
-    "chapter": 3280,
-    "url": "https://rentry.co/3280ss",
+    "chapter": 3281,
+    "url": "https://rentry.co/3281ss",
     "anchor_chapter": 3278,
     "anchor_type": "matched_title",
     "anchor_value": "Grand Finale",
-    "digest": "73c244d06cec0588e88fe28c3322614529eee0458425a77c992bbb73c5b7a5e5"
+    "digest": "1922d5b7939fbcdd6b986523c185a6c4e40c77499fcdedd715a4006f68a09a8b"
   },
-  "public_cycle": 1997921,
+  "public_cycle": 1997922,
   "public_scan_health": "degraded",
-  "updated_at": "2026-12-24T16:15:24+00:00",
+  "updated_at": "2026-12-24T16:30:27+00:00",
   "public_cycle_seconds": 900
 }
