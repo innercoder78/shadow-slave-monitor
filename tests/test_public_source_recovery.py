@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 from bs4 import BeautifulSoup
@@ -251,22 +252,22 @@ class RecoveryProbeTests(unittest.TestCase):
         self.assertEqual(failures, {"Source": 4})
 
     def test_repaired_listings_recover_independently_and_only_active_peers_report_failures(self):
-        sites = tuple(site for site in PUBLIC_SITES if site.name in {"Chikari", "SSNovel", "FreeWebNovel", "Novel Buddy"})
-        pages = {"FreeWebNovel": '<a href="/novel/shadow-slave/chapter-3268">Chapter 3268: Crossroads</a>',
+        sites = tuple(site for site in PUBLIC_SITES if site.name in {"Chikari", "SSNovel", "FreeWebNovel.net", "Novel Buddy"})
+        pages = {"FreeWebNovel.net": '<a href="/shadow-slave/chapter-3268-crossroads.html">Chapter 3268: Crossroads</a>',
                  "Novel Buddy": '<a href="/shadow-slave/chapter-3268-crossroads">Ch. 3267</a>'}
-        failures = {"FreeWebNovel": 4, "Novel Buddy": 4}
+        failures = {"FreeWebNovel.net": 4, "Novel Buddy": 4}
         with patch.object(monitor, "PUBLIC_SITES", sites), \
              patch.object(monitor, "public_source_recovery_window_open", return_value=True), \
              patch("shadow_slave_monitor.parsers.fetch_html", side_effect=lambda site: pages[site.name]) as fetch:
             result = RunResult()
             reports = monitor.check_public_sites(result, failures, 3268, "Crossroads")
-            self.assertEqual([r.source for r in reports], ["FreeWebNovel"])
+            self.assertEqual([r.source for r in reports], ["FreeWebNovel.net"])
             self.assertEqual(result.degraded_reasons, ["optional public sources failed: Novel Buddy"])
             self.assertEqual(failures, {"Novel Buddy": 4})
             pages["Novel Buddy"] = pages["Novel Buddy"].replace("Ch. 3267", "Ch. 3268")
             result = RunResult()
             reports = monitor.check_public_sites(result, failures, 3268, "Crossroads")
-            self.assertEqual([r.source for r in reports], ["Novel Buddy", "FreeWebNovel"])
+            self.assertEqual([r.source for r in reports], ["Novel Buddy", "FreeWebNovel.net"])
             self.assertEqual(failures, {})
             self.assertEqual(result.degraded_reasons, [])
             self.assertCountEqual([c.args[0].name for c in fetch.call_args_list], list(pages) * 2)
@@ -274,9 +275,11 @@ class RecoveryProbeTests(unittest.TestCase):
     def test_contradictory_title_leaves_healthy_peer_available_for_aggregation(self):
         pages = {"FreeWebNovel": '<a href="/novel/shadow-slave/chapter-3268">Chapter 3268: Wrong Title</a>',
                  "NovelFull": '<a href="/shadow-slave/chapter-3268.html">Chapter 3268 Crossroads</a>'}
-        sites = tuple(site for site in PUBLIC_SITES if site.name in pages)
+        sites = tuple(replace(site, enabled=True) for site in PUBLIC_SITES if site.name in pages)
+        inventory = tuple(replace(site, enabled=True) if site.name in pages else site for site in PUBLIC_SITES)
         result, failures = RunResult(), {}
         with patch.object(monitor, "PUBLIC_SITES", sites), \
+             patch("shadow_slave_monitor.parsers.PUBLIC_SITES", inventory), \
              patch.object(monitor, "public_source_recovery_window_open", return_value=False), \
              patch("shadow_slave_monitor.parsers.fetch_html", side_effect=lambda site: pages[site.name]):
             reports = monitor.check_public_sites(result, failures, 3268, "Crossroads")

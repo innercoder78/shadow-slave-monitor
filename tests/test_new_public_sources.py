@@ -17,7 +17,7 @@ from shadow_slave_monitor.parsers import (
     parse_freewebnovel_net_candidates,
     parse_readnovelfull_candidates,
 )
-from shadow_slave_monitor.state_manager import validate_source_config, validate_state, initial_state
+from shadow_slave_monitor.state_manager import StateError, validate_source_config, validate_state, initial_state
 
 
 class NewSourceConfigurationTests(unittest.TestCase):
@@ -43,8 +43,11 @@ class NewSourceConfigurationTests(unittest.TestCase):
         self.assertEqual(net.allowed_hosts, ("freewebnovel.net", "www.freewebnovel.net"))
         self.assertNotEqual(com.name, net.name)
         state = initial_state()
+        state["public_source_failures"] = {net.name: 2}
+        self.assertEqual(validate_state(state)["public_source_failures"], {net.name: 2})
         state["public_source_failures"] = {com.name: 1, net.name: 2}
-        self.assertEqual(validate_state(state)["public_source_failures"], {com.name: 1, net.name: 2})
+        with self.assertRaises(StateError):
+            validate_state(state)
 
 
 class ReadNovelFullTests(unittest.TestCase):

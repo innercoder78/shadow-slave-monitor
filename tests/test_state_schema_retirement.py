@@ -18,8 +18,8 @@ from shadow_slave_monitor.state_manager import StateError, initial_state, valida
 
 ROOT = Path(__file__).resolve().parents[1]
 ENABLED = (
-    "Telegram", "Novel Buddy", "ShadowSlave.Space", "FreeWebNovel",
-    "NovelFull", "ReadNovelFull", "FreeWebNovel.net", "Rentry",
+    "Telegram", "Novel Buddy", "ShadowSlave.Space",
+    "ReadNovelFull", "FreeWebNovel.net", "Rentry",
 )
 
 
@@ -34,7 +34,7 @@ class StateSchemaRetirementTests(unittest.TestCase):
 
     def inventory(self):
         inventory = {
-            site.name: (site.url, site.enabled or site.name in {"Chikari", "SSNovel"}, site.allowed_hosts)
+            site.name: (site.url, site.enabled or site.name in {"Chikari", "SSNovel", "FreeWebNovel", "NovelFull"}, site.allowed_hosts)
             for site in PUBLIC_SITES
         }
         inventory["Archived Source"] = ("https://archived.example/novel/shadow-slave/", True,
@@ -47,9 +47,9 @@ class StateSchemaRetirementTests(unittest.TestCase):
 
     def test_exact_enabled_inventory_and_order(self):
         self.assertEqual(tuple(site.name for site in PUBLIC_SITES if site.enabled), ENABLED)
-        self.assertEqual(len(ENABLED), 8)
+        self.assertEqual(len(ENABLED), 6)
         self.assertEqual(tuple(site.name for site in PUBLIC_SITES if not site.enabled),
-                         ("Chikari", "Novel Phoenix", "NovelPing", "SSNovel"))
+                         ("Chikari", "FreeWebNovel", "Novel Phoenix", "NovelPing", "SSNovel", "NovelFull"))
 
     def test_unconfigured_dispatch_fails_before_network(self):
         source = SourceConfig("Archived Source", "https://archived.example/", True,
@@ -119,7 +119,7 @@ class StateSchemaRetirementTests(unittest.TestCase):
                        latest_webnovel_title="New authoritative title", mode="watch_free_sites",
                        target_chapter=3231, target_title="Current target title",
                        target_url="https://www.webnovel.com/target", webnovel_failure_cycle=100,
-                       webnovel_success_cycle=101, public_source_failures={"Telegram": 3, "NovelFull": 2},
+                       webnovel_success_cycle=101, public_source_failures={"Telegram": 3, "ReadNovelFull": 2},
                        updated_at="2026-10-28T12:00:00+00:00")
         current["pending_notification"] = pending_from_report(
             3229, ChapterReport("Telegram", 3230, "Pending title", "https://t.me/s/shadow_slave_fastes"))

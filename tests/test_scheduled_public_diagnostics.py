@@ -19,8 +19,8 @@ from shadow_slave_monitor.diagnostics import HtmlDocument, ResponseMetadata
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / '.github/workflows/scheduled-public-diagnostics.yml'
 NAMES = ('Novel Phoenix', 'NovelPing')
-ENABLED = ('Telegram', 'Novel Buddy', 'ShadowSlave.Space', 'FreeWebNovel',
-           'NovelFull', 'ReadNovelFull', 'FreeWebNovel.net', 'Rentry')
+ENABLED = ('Telegram', 'Novel Buddy', 'ShadowSlave.Space',
+           'ReadNovelFull', 'FreeWebNovel.net', 'Rentry')
 
 
 def document(site, *, bad_host=False):
@@ -79,7 +79,8 @@ class ScheduledWorkflowTests(unittest.TestCase):
     def test_disabled_registry_and_existing_order(self):
         self.assertEqual(diagnostic.INACTIVE_SOURCE_NAMES, NAMES)
         self.assertEqual(tuple(s.name for s in PUBLIC_SITES if s.enabled), ENABLED)
-        self.assertEqual(tuple(s.name for s in PUBLIC_SITES if not s.enabled), ('Chikari', *NAMES, 'SSNovel'))
+        self.assertEqual(tuple(s.name for s in PUBLIC_SITES if not s.enabled),
+                         ('Chikari', 'FreeWebNovel', *NAMES, 'SSNovel', 'NovelFull'))
         self.assertTrue(all(diagnostic._inactive_source(name).enabled is False for name in NAMES))
 
     def test_abandoned_files_and_production_hooks_are_absent(self):

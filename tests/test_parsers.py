@@ -5,6 +5,7 @@ from unittest.mock import call, patch
 
 from bs4 import BeautifulSoup
 
+from disabled_source_support import enable_retained_sources
 from retained_source_fixture import RetainedParserCase
 
 from shadow_slave_monitor.config import PUBLIC_SITES, TITLE_MAX_LENGTH, SourceConfig
@@ -49,11 +50,11 @@ class ChikariConfigTests(unittest.TestCase):
                 "Telegram": True,
                 "Novel Buddy": True,
                 "ShadowSlave.Space": True,
-                "FreeWebNovel": True,
+                "FreeWebNovel": False,
                 "Novel Phoenix": False,
                 "NovelPing": False,
                 "SSNovel": False,
-                "NovelFull": True,
+                "NovelFull": False,
                 "ReadNovelFull": True,
                 "FreeWebNovel.net": True,
                 "Rentry": True,
@@ -446,6 +447,10 @@ class ShadowSlaveSpaceParserTests(unittest.TestCase):
 class FreeWebNovelParserTests(unittest.TestCase):
     source = next(site for site in PUBLIC_SITES if site.name == "FreeWebNovel")
 
+    def setUp(self):
+        copies = enable_retained_sources(self)
+        self.source = copies["FreeWebNovel"]
+
     def check(self, html: str):
         with patch("shadow_slave_monitor.parsers.fetch_html", return_value=html) as fetch:
             report = check_public_site(self.source)
@@ -454,15 +459,16 @@ class FreeWebNovelParserTests(unittest.TestCase):
 
     def test_exact_enabled_configuration_immediately_after_shadowslave_space(self) -> None:
         validate_source_config()
+        configured = next(site for site in PUBLIC_SITES if site.name == "FreeWebNovel")
         sites = list(PUBLIC_SITES)
-        index = sites.index(self.source)
+        index = sites.index(configured)
         self.assertEqual(sites[index - 1].name, "ShadowSlave.Space")
         self.assertEqual(
-            self.source,
+            configured,
             SourceConfig(
                 "FreeWebNovel",
                 "https://freewebnovel.com/novel/shadow-slave",
-                True,
+                False,
                 ("freewebnovel.com", "www.freewebnovel.com"),
             ),
         )
@@ -801,6 +807,10 @@ class NovelPhoenixParserTests(unittest.TestCase):
 
 class NovelFullParserTests(unittest.TestCase):
     source = next(site for site in PUBLIC_SITES if site.name == "NovelFull")
+
+    def setUp(self):
+        copies = enable_retained_sources(self)
+        self.source = copies["NovelFull"]
 
     def parse(self, html: str) -> list[ChapterReport]:
         return parse_novelfull_candidates(BeautifulSoup(html, "html.parser"), self.source.url)

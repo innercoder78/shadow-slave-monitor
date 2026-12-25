@@ -20,10 +20,10 @@ from shadow_slave_monitor.notifications import merge_pending, NotificationDelive
 
 # Synthetic unconfigured identities exercise rejection without integration aliases.
 UNCONFIGURED = ("Archived Source", "Former Source", "Unknown")
-DISABLED = ("Chikari", "Novel Phoenix", "NovelPing", "SSNovel")
+DISABLED = ("Chikari", "FreeWebNovel", "Novel Phoenix", "NovelPing", "SSNovel", "NovelFull")
 ENABLED = [
-    "Telegram", "Novel Buddy", "ShadowSlave.Space", "FreeWebNovel",
-    "NovelFull", "ReadNovelFull", "FreeWebNovel.net", "Rentry",
+    "Telegram", "Novel Buddy", "ShadowSlave.Space",
+    "ReadNovelFull", "FreeWebNovel.net", "Rentry",
 ]
 
 
@@ -31,18 +31,24 @@ class InactiveInventoryTests(unittest.TestCase):
     def test_exact_inventory_order_and_disabled_references(self):
         state_manager.validate_source_config()
         self.assertEqual([site.name for site in PUBLIC_SITES], [
-            "Chikari", *ENABLED[:4], "Novel Phoenix", "NovelPing", "SSNovel", *ENABLED[4:],
+            "Chikari", "Telegram", "Novel Buddy", "ShadowSlave.Space", "FreeWebNovel",
+            "Novel Phoenix", "NovelPing", "SSNovel", "NovelFull",
+            "ReadNovelFull", "FreeWebNovel.net", "Rentry",
         ])
         self.assertEqual([site.name for site in PUBLIC_SITES if site.enabled], ENABLED)
         self.assertEqual(PUBLIC_SITE_ORDER, {site.name: i for i, site in enumerate(PUBLIC_SITES)})
         self.assertEqual([site for site in PUBLIC_SITES if not site.enabled], [
             SourceConfig("Chikari", "https://chikari.moe/novels/shadow-slave", False,
                          ("chikari.moe", "www.chikari.moe")),
+            SourceConfig("FreeWebNovel", "https://freewebnovel.com/novel/shadow-slave", False,
+                         ("freewebnovel.com", "www.freewebnovel.com")),
             SourceConfig("Novel Phoenix", "https://novelphoenix.com/novel/shadow-slave/chapters", False,
                          ("novelphoenix.com", "www.novelphoenix.com")),
             SourceConfig("NovelPing", "https://novelping.com/book/shadow-slave", False,
                          ("novelping.com", "www.novelping.com")),
             SourceConfig("SSNovel", "https://ssnovel.app", False, ("ssnovel.app", "www.ssnovel.app")),
+            SourceConfig("NovelFull", "https://novelfull.com/shadow-slave.html", False,
+                         ("novelfull.com", "www.novelfull.com")),
         ])
 
     def test_regular_and_recovery_checks_only_schedule_enabled_sources(self):
@@ -83,7 +89,8 @@ class InactiveInventoryTests(unittest.TestCase):
                 self.assertEqual(parsers.iter_public_candidates(soup, configured.url, name, 3225, "Target"), [])
                 html.assert_not_called()
                 api.assert_not_called()
-        self.assertTrue(monitor.TARGET_AWARE_PUBLIC_SOURCES.isdisjoint((*UNCONFIGURED, *DISABLED)))
+        self.assertTrue(monitor.TARGET_AWARE_PUBLIC_SOURCES.isdisjoint(
+            (*UNCONFIGURED, "Chikari", "Novel Phoenix", "NovelPing", "SSNovel")))
 
     def test_manual_diagnostics_reject_inactive_entries_before_loading_state(self):
         for name in (*UNCONFIGURED, *DISABLED):
@@ -111,10 +118,14 @@ class PreviousInventoryMigrationTests(unittest.TestCase):
 
     def test_revision_ten_only_releases_repaired_source(self):
         previous = self.previous_state()
-        previous.update(public_source_failure_revision=10, public_source_failures={name: 4 for name in ENABLED})
+        previous.update(public_source_failure_revision=10, public_source_failures={
+            name: 4 for name in (*ENABLED, "FreeWebNovel", "NovelFull")
+        })
         expected = copy.deepcopy(previous)
-        expected["public_source_failure_revision"] = 11
+        expected["public_source_failure_revision"] = PUBLIC_SOURCE_PARSER_REVISION
         del expected["public_source_failures"]["Novel Buddy"]
+        del expected["public_source_failures"]["FreeWebNovel"]
+        del expected["public_source_failures"]["NovelFull"]
         self.assertEqual(state_manager.validate_state(previous), expected)
         self.assertEqual(previous["public_source_failures"]["Novel Buddy"], 4)
         expected["public_source_failures"]["Novel Buddy"] = 2
@@ -129,13 +140,17 @@ class PreviousInventoryMigrationTests(unittest.TestCase):
         previous["pending_notification"].update(sources=["Chikari", "SSNovel"], url="https://ssnovel.app")
         expected = copy.deepcopy(previous)
         expected.update(public_source_failure_revision=PUBLIC_SOURCE_PARSER_REVISION,
-                        public_source_failures={"Telegram": 4, "Rentry": 3, "FreeWebNovel.net": 2, "NovelFull": 1})
+                        public_source_failures={"Telegram": 4, "Rentry": 3, "FreeWebNovel.net": 2})
         clean = state_manager.validate_state(previous)
         self.assertEqual(clean, expected)
         self.assertEqual(report_from_pending(clean["pending_notification"])[1].source, "Chikari, SSNovel")
         self.assertEqual(state_manager.validate_state(clean), clean)
-        clean["public_source_failures"].update({"Novel Buddy": 4, "FreeWebNovel": 4})
+        clean["public_source_failures"]["Novel Buddy"] = 4
         self.assertEqual(state_manager.validate_state(clean), clean)
+        rejected = copy.deepcopy(clean)
+        rejected["public_source_failures"]["FreeWebNovel"] = 4
+        with self.assertRaises(state_manager.StateError):
+            state_manager.validate_state(rejected)
 
     def test_previous_state_load_preserves_all_other_fields_and_pending_retry(self):
         previous = self.previous_state()

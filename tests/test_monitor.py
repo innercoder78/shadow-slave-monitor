@@ -63,7 +63,7 @@ def run_main_with_state(state: dict, *, first: bool = False, allow_system_exit: 
 
 class PublicSourceFailureLoggingTests(unittest.TestCase):
     def test_new_optional_source_failure_does_not_hide_healthy_source(self) -> None:
-        failed = next(site for site in PUBLIC_SITES if site.name == "NovelFull")
+        failed = next(site for site in PUBLIC_SITES if site.name == "ReadNovelFull")
         good = next(site for site in PUBLIC_SITES if site.name == "ShadowSlave.Space")
         report = ChapterReport(good.name, 3182, "Plight of Gods",
                                "https://shadowslave.space/chapters/3182")
@@ -78,14 +78,14 @@ class PublicSourceFailureLoggingTests(unittest.TestCase):
         with patch.object(monitor, "PUBLIC_SITES", (failed, good)), \
              patch.object(monitor, "check_public_site", side_effect=check):
             self.assertEqual(monitor.check_public_sites(result, failures), [report])
-        self.assertEqual(failures, {"NovelFull": 1})
-        self.assertEqual(result.degraded_reasons, ["optional public sources failed: NovelFull"])
+        self.assertEqual(failures, {"ReadNovelFull": 1})
+        self.assertEqual(result.degraded_reasons, ["optional public sources failed: ReadNovelFull"])
 
     def test_new_sources_participate_in_order_and_degrade_independently(self) -> None:
         readnovelfull = next(site for site in PUBLIC_SITES if site.name == "ReadNovelFull")
-        novelfull = next(site for site in PUBLIC_SITES if site.name == "NovelFull")
-        report = ChapterReport("NovelFull", 3174, "Tatal's Basilisk",
-                               "https://novelfull.com/shadow-slave/chapter-3174.html")
+        net = next(site for site in PUBLIC_SITES if site.name == "FreeWebNovel.net")
+        report = ChapterReport("FreeWebNovel.net", 3174, "Tatal's Basilisk",
+                               "https://freewebnovel.net/shadow-slave/chapter-3174-tatals-basilisk.html")
 
         def check(site: SourceConfig) -> ChapterReport:
             if site.name == "ReadNovelFull":
@@ -94,7 +94,7 @@ class PublicSourceFailureLoggingTests(unittest.TestCase):
 
         result = monitor.RunResult()
         failures: dict[str, int] = {}
-        with patch.object(monitor, "PUBLIC_SITES", (readnovelfull, novelfull)), \
+        with patch.object(monitor, "PUBLIC_SITES", (readnovelfull, net)), \
              patch.object(monitor, "check_public_site", side_effect=check):
             reports = monitor.check_public_sites(result, failures)
 
