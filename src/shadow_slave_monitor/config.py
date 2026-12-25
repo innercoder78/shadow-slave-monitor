@@ -49,7 +49,8 @@ PUBLIC_SOURCE_RECOVERY_PROBE_WINDOW = timedelta(minutes=5)
 # suppression accumulated under an older parser implementation.
 # Revision 11 repairs structured chapter rows for one source.
 # Revision 12 repairs listing extraction for currently enabled public sources.
-PUBLIC_SOURCE_PARSER_REVISION = 12
+# Revision 13 repairs listing identity and chapter paths for currently enabled public sources.
+PUBLIC_SOURCE_PARSER_REVISION = 13
 MIN_CHAPTER = 1
 MAX_CHAPTER = 10000
 TITLE_MAX_LENGTH = 180

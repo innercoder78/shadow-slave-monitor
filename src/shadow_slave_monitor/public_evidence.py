@@ -14,6 +14,7 @@ from shadow_slave_monitor.models import ReadingLink, unique_reading_links
 
 SITES = {site.name: site for site in PUBLIC_SITES if site.enabled}
 _SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+_NOVEL_BUDDY_ID = r"[a-z0-9]+"
 _PATHS = {
     "Novel Buddy": rf"/shadow-slave/chapter-(\d+)-({_SLUG})/?",
     "ShadowSlave.Space": r"/chapters/(\d+)/?",
@@ -22,6 +23,9 @@ _PATHS = {
     "ReadNovelFull": rf"/shadow-slave/chapter-(\d+)-({_SLUG})\.html",
     "FreeWebNovel.net": rf"/shadow-slave/chapter-(\d+)-({_SLUG})\.html",
 }
+_NOVEL_BUDDY_TITLES_PATH = (
+    rf"/titles/{_NOVEL_BUDDY_ID}-shadow-slave/{_NOVEL_BUDDY_ID}-chapter-(\d+)-({_SLUG})/?"
+)
 
 
 def title_key(title: str) -> str:
@@ -60,7 +64,10 @@ def listing_path(source: str, url: str) -> re.Match | None:
     parsed = urlsplit(url)
     if parsed.netloc.casefold() not in SITES[source].allowed_hosts:
         return None
-    return re.fullmatch(_PATHS[source], parsed.path, re.I | re.ASCII)
+    match = re.fullmatch(_PATHS[source], parsed.path, re.I | re.ASCII)
+    if match or source != "Novel Buddy":
+        return match
+    return re.fullmatch(_NOVEL_BUDDY_TITLES_PATH, parsed.path, re.I | re.ASCII)
 
 
 def valid_evidence(item: object) -> bool:

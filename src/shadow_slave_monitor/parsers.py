@@ -559,6 +559,50 @@ _NOVEL_BUDDY_TIME = re.compile(
     r"(?:\s+\d+)?\s*$", re.I,
 )
 _NOVEL_BUDDY_HOSTS = ("novelbuddy.me", "www.novelbuddy.me")
+_NOVEL_BUDDY_ID = r"[a-z0-9]+"
+_NOVEL_BUDDY_OLD_LISTING = r"/shadow-slave/?"
+_NOVEL_BUDDY_TITLES_LISTING = rf"/titles/{_NOVEL_BUDDY_ID}-shadow-slave/?"
+_NOVEL_BUDDY_OLD_NUMBERED = r"/shadow-slave/chapter-([0-9]{1,5})-([a-z0-9]+(?:-[a-z0-9]+)*)/?"
+_NOVEL_BUDDY_TITLES_NUMBERED = (
+    rf"/titles/{_NOVEL_BUDDY_ID}-shadow-slave/{_NOVEL_BUDDY_ID}-chapter-([0-9]{{1,5}})-([a-z0-9]+(?:-[a-z0-9]+)*)/?"
+)
+_NOVEL_BUDDY_OLD_NUMBERED_STRICT = r"/shadow-slave/chapter-([1-9][0-9]{0,4})-([a-z0-9]+(?:-[a-z0-9]+)*)"
+_NOVEL_BUDDY_TITLES_NUMBERED_STRICT = (
+    rf"/titles/{_NOVEL_BUDDY_ID}-shadow-slave/{_NOVEL_BUDDY_ID}-chapter-([1-9][0-9]{{0,4}})-([a-z0-9]+(?:-[a-z0-9]+)*)"
+)
+_NOVEL_BUDDY_OLD_TITLED = r"/shadow-slave/chapter-([a-z]+(?:-[a-z]+)*)/?"
+_NOVEL_BUDDY_TITLES_TITLED = (
+    rf"/titles/{_NOVEL_BUDDY_ID}-shadow-slave/{_NOVEL_BUDDY_ID}-chapter-([a-z]+(?:-[a-z]+)*)/?"
+)
+
+
+def _novel_buddy_link(href: Any, base_url: str, *patterns: str) -> tuple[str, re.Match[str]] | None:
+    for pattern in patterns:
+        link = _listing_chapter_link(href, base_url, _NOVEL_BUDDY_HOSTS, pattern)
+        if link:
+            return link
+    return None
+
+
+def _novel_buddy_listing_path(path: str) -> bool:
+    return bool(re.fullmatch(_NOVEL_BUDDY_OLD_LISTING, path, re.I | re.ASCII)
+                or re.fullmatch(_NOVEL_BUDDY_TITLES_LISTING, path, re.I | re.ASCII))
+
+
+def _novel_buddy_series_id(path: str) -> str | None:
+    match = re.fullmatch(rf"/titles/({_NOVEL_BUDDY_ID})-shadow-slave(?:/.*)?/?", path, re.I | re.ASCII)
+    return match[1].casefold() if match else None
+
+
+def _novel_buddy_chapter_path_ok(path: str, chapter: int, title: str) -> bool:
+    slug = _title_slug(title)
+    normalized = path.rstrip("/")
+    if normalized.casefold() == f"/shadow-slave/chapter-{chapter}-{slug}":
+        return True
+    return bool(re.fullmatch(
+        rf"/titles/{_NOVEL_BUDDY_ID}-shadow-slave/{_NOVEL_BUDDY_ID}-chapter-{chapter}-{re.escape(slug)}",
+        normalized, re.I | re.ASCII,
+    ))
 
 
 def parse_novel_buddy_chapter_text(text: str) -> tuple[int, str | None] | None:
@@ -573,8 +617,8 @@ def parse_novel_buddy_chapter_text(text: str) -> tuple[int, str | None] | None:
 
 
 def novel_buddy_candidate_from_anchor(anchor: Any, base_url: str) -> ChapterReport | None:
-    link = _listing_chapter_link(anchor.get("href"), base_url, _NOVEL_BUDDY_HOSTS,
-                                r"/shadow-slave/chapter-([0-9]{1,5})-([a-z0-9]+(?:-[a-z0-9]+)*)/?")
+    link = _novel_buddy_link(anchor.get("href"), base_url,
+                             _NOVEL_BUDDY_OLD_NUMBERED, _NOVEL_BUDDY_TITLES_NUMBERED)
     if not link:
         return None
     url, path = link
@@ -599,8 +643,8 @@ def novel_buddy_candidate_from_anchor(anchor: Any, base_url: str) -> ChapterRepo
 
 
 def _novel_buddy_title_candidate(anchor: Any, base_url: str) -> tuple[str, str] | None:
-    link = _listing_chapter_link(anchor.get("href"), base_url, _NOVEL_BUDDY_HOSTS,
-                                r"/shadow-slave/chapter-([a-z]+(?:-[a-z]+)*)/?")
+    link = _novel_buddy_link(anchor.get("href"), base_url,
+                             _NOVEL_BUDDY_OLD_TITLED, _NOVEL_BUDDY_TITLES_TITLED)
     if not link:
         return None
     url, path = link
@@ -629,10 +673,21 @@ def _novel_buddy_text(tag: Any) -> str:
 def _novel_buddy_declarations(soup: BeautifulSoup, base_url: str, expected_url: str) -> bool:
     declarations = [tag.get("href") for tag in soup.select('link[rel~="canonical"]')]
     declarations.extend(tag.get("content") for tag in soup.select('meta[property="og:url"]'))
-    path = re.escape(urlparse(expected_url).path.rstrip("/")) + "/?"
+    expected_path = urlparse(expected_url).path
+    listing_identity = expected_url == base_url or _novel_buddy_listing_path(expected_path)
+    path = re.escape(expected_path.rstrip("/")) + "/?"
     for value in declarations:
         if expected_url == base_url and isinstance(value, str):
             value = value.removesuffix("?utm_source=chatgpt.com")
+        if listing_identity and isinstance(value, str):
+            cleaned = value.removesuffix("?utm_source=chatgpt.com")
+            for listing_pattern in (_NOVEL_BUDDY_OLD_LISTING, _NOVEL_BUDDY_TITLES_LISTING):
+                if _listing_chapter_link(cleaned, base_url, _NOVEL_BUDDY_HOSTS, listing_pattern):
+                    break
+            else:
+                listing_pattern = None
+            if listing_pattern:
+                continue
         if not _listing_chapter_link(value, base_url, _NOVEL_BUDDY_HOSTS, path):
             return False
     return not soup.find("base", href=True)
@@ -685,8 +740,8 @@ def _novel_buddy_row(item: Any, base_url: str, *, public_scan=False) -> _NovelBu
         return _NovelBuddyRow(None, numbers, slugs, False, bool(labels))
     anchor = visible[0]
     column = anchor.find(recursive=False)
-    link = _listing_chapter_link(anchor.get("href"), base_url, _NOVEL_BUDDY_HOSTS,
-                                 r"/shadow-slave/chapter-([1-9][0-9]{0,4})-([a-z0-9]+(?:-[a-z0-9]+)*)")
+    link = _novel_buddy_link(anchor.get("href"), base_url,
+                             _NOVEL_BUDDY_OLD_NUMBERED_STRICT, _NOVEL_BUDDY_TITLES_NUMBERED_STRICT)
     label = labels[0] if len(labels) == 1 else None
     report = None
     if (link and anchor.parent is item and anchor.get("data-chapter-row") == "true"
@@ -700,7 +755,7 @@ def _novel_buddy_row(item: Any, base_url: str, *, public_scan=False) -> _NovelBu
         if numbered and numbered[1]:
             chapter, title = numbered
             if (numbers == {chapter} and _novel_buddy_text(column) == str(chapter)
-                    and urlparse(link[0]).path == f"/shadow-slave/chapter-{chapter}-{_title_slug(title)}"):
+                    and _novel_buddy_chapter_path_ok(urlparse(link[0]).path, chapter, title)):
                 report = ChapterReport("", chapter, title, link[0])
     return _NovelBuddyRow(report, numbers, slugs, bool(link), bool(labels))
 
@@ -778,10 +833,23 @@ def _novel_buddy_listing(
                           for button in scoped('button[aria-pressed="true"]')))
     headings = [_novel_buddy_text(h) for h in soup.find_all("h1") if _novel_buddy_visible(h)]
     identity = (headings == ["Shadow Slave"]
-                and bool(_listing_chapter_link(base_url, base_url, _NOVEL_BUDDY_HOSTS, r"/shadow-slave/?"))
+                and bool(_novel_buddy_link(base_url, base_url, _NOVEL_BUDDY_OLD_LISTING, _NOVEL_BUDDY_TITLES_LISTING))
                 and _novel_buddy_declarations(soup, base_url, base_url))
     rows = [row for item in listing.find_all("li", recursive=False)
             if _novel_buddy_visible(item) and (row := _novel_buddy_row(item, base_url, public_scan=public_scan))]
+    series_ids = {
+        series_id for row in rows if row.report
+        for series_id in [_novel_buddy_series_id(urlparse(row.report.url).path)] if series_id
+    }
+    declared_ids = set()
+    for tag in soup.select('link[rel~="canonical"], meta[property="og:url"]'):
+        value = tag.get("href" if tag.name == "link" else "content", "")
+        if isinstance(value, str):
+            series_id = _novel_buddy_series_id(urlparse(urljoin(base_url, value.split("?", 1)[0])).path)
+            if series_id:
+                declared_ids.add(series_id)
+    if len(series_ids) > 1 or len(declared_ids) > 1 or (series_ids and declared_ids and series_ids != declared_ids):
+        identity = False
     return _NovelBuddyListing(rows, identity, newest)
 
 
@@ -801,7 +869,8 @@ def parse_novel_buddy_candidates(
             for number, title in ((expected_chapter, expected_title), (previous_chapter, previous_title)):
                 if report.chapter == number and title:
                     slug = f"chapter-{number}-{_title_slug(title)}"
-                    if (not report.url.rstrip("/").casefold().endswith("/" + slug)
+                    path = urlparse(report.url).path.rstrip("/").casefold()
+                    if (not (path.endswith("/" + slug) or path.endswith("-" + slug))
                             or (report.title and _normalized_title(report.title) != _normalized_title(title))):
                         return None
         return report
@@ -2653,8 +2722,13 @@ def _check_public_identity(site, soup, expected):
         if not _public_href(value):
             raise ParseError("series_identity_mismatch")
         parsed = urlparse(urljoin(site.url, value))
-        if (parsed.netloc.casefold() not in site.allowed_hosts
-                or parsed.path.rstrip("/") != urlparse(expected).path.rstrip("/")):
+        expected_path = urlparse(expected).path.rstrip("/")
+        actual_path = parsed.path.rstrip("/")
+        identity_ok = actual_path == expected_path
+        if (site.name == "Novel Buddy" and expected == site.url
+                and _novel_buddy_listing_path(parsed.path)):
+            identity_ok = True
+        if parsed.netloc.casefold() not in site.allowed_hosts or not identity_ok:
             raise ParseError("series_identity_mismatch")
 
 
@@ -2695,6 +2769,21 @@ def _public_latest_anchors(site, soup, marker, pattern):
     if site.name == "ShadowSlave.Space":
         container = marker.find_parent("section") or marker.find_parent(["article", "div", "main"])
         return _anchors_after_marker(container, marker, pattern)
+    if site.name == "ReadNovelFull":
+        parent = marker.parent
+        container = parent.find_parent(["div", "section", "article", "li", "p"]) if parent else None
+        anchors = _anchors_after_marker(container or parent, marker, pattern)
+        if anchors:
+            return anchors
+        sibling = parent.find_next_sibling() if parent is not None else None
+        found = []
+        while sibling is not None:
+            if getattr(sibling, "name", None) == "a" and sibling.get("href"):
+                found.append(sibling)
+            elif getattr(sibling, "find_all", None):
+                found.extend(sibling.find_all("a", href=True))
+            sibling = sibling.find_next_sibling()
+        return found
     if site.name == "FreeWebNovel.net":
         wrap = marker.find_parent(["section", "article", "div"])
         anchors = _anchors_after_marker(wrap, marker, pattern)
@@ -2748,7 +2837,7 @@ def _public_anchors(site, soup):
     if site.name == "ReadNovelFull":
         pattern = r"^\s*Latest\s+chapter\s*:?\s*$"
     markers = soup.find_all(string=re.compile(pattern, re.I))
-    if site.name in {"ShadowSlave.Space", "FreeWebNovel.net"}:
+    if site.name in {"ShadowSlave.Space", "FreeWebNovel.net", "ReadNovelFull"}:
         visible = _visible_markers(soup, pattern)
         if not markers and site.name != "ReadNovelFull":
             return False, soup.find_all("a", href=True)
@@ -2916,6 +3005,13 @@ def check_public_listing(
                 report = None
             # Homepage listings may begin with a non-chapter control link.
             first_claim = path if site.name == "ShadowSlave.Space" else index == 0
+            if site.name == "ShadowSlave.Space":
+                first_claim = bool(
+                    path
+                    or re.search(r"/chapters/\d+", href or "")
+                    or _shadowslave_space_listing_match(text)
+                    or _shadowslave_space_listing_match(_public_text(anchor) if href else "")
+                )
             if scoped and first_listing and first_claim:
                 first_listing = False
                 if not report:
