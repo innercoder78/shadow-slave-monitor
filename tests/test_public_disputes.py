@@ -12,6 +12,7 @@ from shadow_slave_monitor import monitor, notifications, parsers, public_scan
 from shadow_slave_monitor.models import ChapterReport, Health, RunResult
 from shadow_slave_monitor.public_evidence import SITES
 from shadow_slave_monitor.state_manager import validate_state
+from disabled_source_support import enable_retained_sources
 from test_emergency_fallback import START, initialized, message
 from test_public_monitoring import BASE, listing
 from test_public_revision import anchor
@@ -47,6 +48,7 @@ def structured(*claims):
 
 class DisputeTests(unittest.TestCase):
     def setUp(self):
+        enable_retained_sources(self)
         self.state = initialized()
         self.state["latest_webnovel"] = 3226
         self.state["pending_notification"] = notifications.pending_from_report(
@@ -88,7 +90,7 @@ class DisputeTests(unittest.TestCase):
     def test_structured_dispute_survives_worker_and_matching_peer(self):
         html = structured((3226, "Lantern"), (3226, "Other"), (3225, "Baseline"))
         results = collect_fixture("Novel Buddy", html, public_scan.Baseline.from_state(self.state))
-        results["FreeWebNovel"] = [listing()]
+        results["FreeWebNovel"] = [listing(name="FreeWebNovel")]
         self.tick(0, results)
         self.send.assert_not_called()
         self.assertEqual(self.state["pending_notification"]["conflicted_chapters"], [3226])
@@ -97,11 +99,14 @@ class DisputeTests(unittest.TestCase):
         for name, html in (
             ("Telegram", conflicting_posts(3227) + message(3226, "Lantern")),
             ("Novel Buddy", structured((3227, "Lantern"), (3227, "Other"), (3226, "Lower"))),
-            ("NovelFull", anchor(3227, "Lantern") + anchor(3227, "Other") + anchor(3226, "Lower")),
+            ("FreeWebNovel.net",
+             '<a href="/shadow-slave/chapter-3227-lantern.html">Chapter 3227 Lantern</a>'
+             '<a href="/shadow-slave/chapter-3227-other.html">Chapter 3227 Other</a>'
+             '<a href="/shadow-slave/chapter-3226-lower.html">Chapter 3226 Lower</a>'),
         ):
             with self.subTest(source=name):
                 results = collect_fixture(name, html)
-                results["FreeWebNovel"] = [listing(3227, "Other")]
+                results["FreeWebNovel"] = [listing(3227, "Other", "FreeWebNovel")]
                 outcome = RunResult()
                 rows = public_scan.select([SITES[name], SITES["FreeWebNovel"]], BASE, results, outcome)
                 self.assertEqual([(r["source"], r["chapter"]) for r in rows], [(name, 3226)])
@@ -132,11 +137,13 @@ class DisputeTests(unittest.TestCase):
                     public_scan.check_source(SITES["Rentry"], public_scan.Baseline.from_state(self.state))
 
     def test_dispute_only_worker_cannot_authorize_or_count_as_unchanged(self):
-        results = collect_fixture("NovelFull", anchor(3226, "Other") + anchor(3226, "Lantern"))
-        self.assertEqual(results["NovelFull"]["evidence"], [])
-        self.assertEqual(len(results["NovelFull"]["disputes"]), 1)
+        html = ('<a href="/shadow-slave/chapter-3226-other.html">Chapter 3226 Other</a>'
+                '<a href="/shadow-slave/chapter-3226-lantern.html">Chapter 3226 Lantern</a>')
+        results = collect_fixture("FreeWebNovel.net", html)
+        self.assertEqual(results["FreeWebNovel.net"]["evidence"], [])
+        self.assertEqual(len(results["FreeWebNovel.net"]["disputes"]), 1)
         outcome = RunResult()
-        self.assertEqual(public_scan.select([SITES["NovelFull"]], BASE, results, outcome), [])
+        self.assertEqual(public_scan.select([SITES["FreeWebNovel.net"]], BASE, results, outcome), [])
         self.assertEqual(outcome.status, Health.FAILED)
 
     def test_invalid_dispute_pairs_cannot_veto_or_hold(self):
@@ -144,13 +151,13 @@ class DisputeTests(unittest.TestCase):
         other = listing(3226, "Other", "Telegram")
         pairs = [
             [first], [first, None], [first, listing(3227, "Other", "Telegram")],
-            [first, listing(3226, "Other")], [first, dict(other, url="https://evil.invalid")],
+            [first, listing(3226, "Other", "FreeWebNovel")], [first, dict(other, url="https://evil.invalid")],
             [first, dict(other, title="LANTERN!")], [first, dict(other, chapter=True)],
             [first, dict(other, title=None)], [first, dict(other, url=other["url"] + "#")],
         ]
-        results = {"Telegram": {"evidence": [], "disputes": pairs}, "FreeWebNovel": [listing()]}
+        results = {"Telegram": {"evidence": [], "disputes": pairs}, "FreeWebNovel": [listing(name="FreeWebNovel")]}
         rows = public_scan.select([SITES["Telegram"], SITES["FreeWebNovel"]], BASE, results, RunResult())
-        self.assertEqual(rows, [listing()])
+        self.assertEqual(rows, [listing(name="FreeWebNovel")])
         self.tick(0, results)
         self.send.assert_called_once()
 
@@ -226,9 +233,9 @@ class DisputeTests(unittest.TestCase):
         self.assertFalse(state_writer.monitor_artifact_superseded(held, invalid))
         self.tick(5)
         malformed = {"evidence": [], "disputes": [[listing(name="Telegram"), None]]}
-        self.tick(20, {"Telegram": malformed, "FreeWebNovel": [listing(3227, "Later")]})
+        self.tick(20, {"Telegram": malformed, "FreeWebNovel": [listing(3227, "Later", "FreeWebNovel")]})
         self.send.assert_not_called()
-        self.tick(40, {"FreeWebNovel": [listing(3226, "LANTERN!")]})
+        self.tick(40, {"FreeWebNovel": [listing(3226, "LANTERN!", "FreeWebNovel")]})
         self.send.assert_called_once()
         self.assertEqual(self.state["latest_seen"], 3227)
         body = notifications.notification_body(*self.send.call_args.args[1:])

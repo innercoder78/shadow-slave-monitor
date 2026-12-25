@@ -25,6 +25,8 @@ from shadow_slave_monitor.timeutil import iso_now, parse_iso_datetime
 from shadow_slave_monitor.emergency import EMERGENCY_SITES, emergency_evidence_url, valid_checkpoint
 
 DISABLED_IN_REVISION_10 = frozenset({"Chikari", "SSNovel"})
+DISABLED_IN_REVISION_12 = frozenset({"FreeWebNovel", "NovelFull"})
+HISTORICALLY_ENABLED = DISABLED_IN_REVISION_10 | DISABLED_IN_REVISION_12
 VALID_MODES = {"watch_public_sites", "watch_webnovel", "watch_free_sites"}
 LEGACY_TIMING_FIELDS = {"last_webnovel_check", "webnovel_skip_count"}
 # Immutable reference for the previous monitor schema. Read data from Git;
@@ -156,8 +158,8 @@ def retire_legacy_navigation(data: dict[str, Any]) -> dict[str, Any]:
     if revision is not None and (type(revision) is not int or not 1 <= revision <= PUBLIC_SOURCE_PARSER_REVISION):
         raise StateError("legacy navigation state has an incompatible schema revision")
     historical = historical_public_inventory()
-    # The pinned inventory predates these two enabled-to-disabled transitions.
-    current = {site.name: (site.url, site.enabled or site.name in DISABLED_IN_REVISION_10, site.allowed_hosts)
+    # The pinned inventory predates later enabled-to-disabled transitions.
+    current = {site.name: (site.url, site.enabled or site.name in HISTORICALLY_ENABLED, site.allowed_hosts)
                for site in PUBLIC_SITES}
     if any(historical.get(name) != config for name, config in current.items()):
         raise StateError("current inventory disagrees with trusted historical state schema")
@@ -557,6 +559,8 @@ def validate_state(data: dict[str, Any]) -> dict[str, Any]:
     accepted_names = set(enabled_names)
     if revision is None or revision < 10:
         accepted_names.update(DISABLED_IN_REVISION_10)
+    if revision is None or revision < 12:
+        accepted_names.update(DISABLED_IN_REVISION_12)
     if revision is None or revision < 8:
         accepted_names.add("Novel Phoenix")
     clean_failures: dict[str, int] = {}

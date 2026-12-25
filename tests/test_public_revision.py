@@ -13,6 +13,7 @@ from shadow_slave_monitor import monitor, notifications, parsers, public_scan
 from shadow_slave_monitor.models import ChapterReport, Health, RunResult
 from shadow_slave_monitor.public_evidence import SITES, valid_evidence
 from shadow_slave_monitor.state_manager import StateError, validate_state
+from disabled_source_support import enable_retained_sources
 from test_emergency_fallback import START, initialized, message
 from test_public_monitoring import BASE, ENABLED, listing
 from test_state_writer import state_writer
@@ -30,10 +31,13 @@ def anchor(n, title, *, series="shadow-slave"):
 
 
 class ListingTests(unittest.TestCase):
+    def setUp(self):
+        enable_retained_sources(self)
+
     def test_conflicting_highest_leaves_lower_verified_release(self):
         html = anchor(3227, "Later") + anchor(3226, "Lantern")
         results = {"NovelFull": check("NovelFull", html), "Telegram": [listing(3227, "Other", "Telegram")]}
-        rows = public_scan.select(ENABLED, BASE, results, RunResult())
+        rows = public_scan.select(tuple(SITES.values()), BASE, results, RunResult())
         self.assertEqual(rows, [listing(name="NovelFull")])
 
     def test_scoped_lower_rows_survive_context_and_jump_limit(self):
@@ -148,6 +152,7 @@ class ListingTests(unittest.TestCase):
 
 class PendingTests(unittest.TestCase):
     def setUp(self):
+        enable_retained_sources(self)
         self.state = initialized()
         self.send = self.enterContext(patch.object(monitor, "send_new_chapter"))
         self.collect = self.enterContext(patch.object(public_scan, "collect"))
@@ -170,7 +175,7 @@ class PendingTests(unittest.TestCase):
     def test_legacy_coverage_survives_extension_and_reload_without_inventing_link(self):
         old = self.legacy()
         self.due.return_value = False
-        self.tick(0, Telegram=[listing(3227, "Later", "Telegram")], FreeWebNovel=[listing(3227, "Later")])
+        self.tick(0, Telegram=[listing(3227, "Later", "Telegram")], FreeWebNovel=[listing(3227, "Later", "FreeWebNovel")])
         pending = self.state["pending_notification"]
         for key in ("next_retry_at", "attempt_count", "first_pending_chapter", "created_at"):
             self.assertEqual(pending[key], old[key])
@@ -185,7 +190,7 @@ class PendingTests(unittest.TestCase):
 
     def test_endpoint_conflict_survives_skip_and_recovers(self):
         old = self.legacy()
-        status = self.tick(0, Telegram=[listing(3226, "Different", "Telegram")], FreeWebNovel=[listing()])
+        status = self.tick(0, Telegram=[listing(3226, "Different", "Telegram")], FreeWebNovel=[listing(name="FreeWebNovel")])
         self.send.assert_not_called()
         self.assertEqual(status, Health.FAILED)
         self.tick(5)
@@ -196,29 +201,29 @@ class PendingTests(unittest.TestCase):
 
     def test_conflict_with_earlier_public_evidence_holds_but_keeps_new_release(self):
         self.send.side_effect = notifications.NotificationDeliveryError("timeout")
-        self.tick(0, FreeWebNovel=[listing(), listing(3227, "Later")])
+        self.tick(0, FreeWebNovel=[listing(name="FreeWebNovel"), listing(3227, "Later", "FreeWebNovel")])
         self.send.reset_mock(side_effect=True)
-        self.tick(20, Telegram=[listing(3226, "Wrong", "Telegram")], FreeWebNovel=[listing(3228, "Last")])
+        self.tick(20, Telegram=[listing(3226, "Wrong", "Telegram")], FreeWebNovel=[listing(3228, "Last", "FreeWebNovel")])
         self.send.assert_not_called()
         pending = self.state["pending_notification"]
         self.assertEqual(pending["latest_pending_chapter"], 3228)
         self.assertEqual(self.state["latest_seen"], 3225)
         self.tick(25)
         self.send.assert_not_called()
-        self.tick(40, FreeWebNovel=[listing()])
+        self.tick(40, FreeWebNovel=[listing(name="FreeWebNovel")])
         self.send.assert_called_once()
         self.assertEqual(self.state["latest_seen"], 3228)
 
     def test_lag_outage_and_unrelated_conflict_do_not_block_delivery(self):
         self.legacy()
-        self.tick(0, Telegram=[listing(3224, "Old", "Telegram")], FreeWebNovel=[listing(3224, "Different")])
+        self.tick(0, Telegram=[listing(3224, "Old", "Telegram")], FreeWebNovel=[listing(3224, "Different", "FreeWebNovel")])
         self.send.assert_called_once()
         self.assertEqual(self.state["latest_seen"], 3226)
 
     def test_legacy_dispute_survives_two_extensions_and_absent_source(self):
         before = self.legacy()
         self.tick(0, Telegram=[listing(3227, "Later", "Telegram"), listing(3226, "Different", "Telegram")])
-        self.tick(20, FreeWebNovel=[listing(3228, "Last")])
+        self.tick(20, FreeWebNovel=[listing(3228, "Last", "FreeWebNovel")])
         self.tick(40)
         pending = self.state["pending_notification"]
         self.assertEqual(pending["conflicted_chapters"], [3226])
@@ -244,7 +249,7 @@ class PendingTests(unittest.TestCase):
     def test_due_legacy_retry_without_recorded_destination_uses_general_link(self):
         self.legacy("Rentry")
         self.state["pending_notification"].pop("first_chapter_link")
-        self.tick(0, FreeWebNovel=[listing()])
+        self.tick(0, FreeWebNovel=[listing(name="FreeWebNovel")])
         body = notifications.notification_body(*self.send.call_args.args[1:])
         self.assertNotIn("3226ss", body)
         self.assertIn(SITES["Rentry"].url, body)
@@ -257,7 +262,7 @@ class PendingTests(unittest.TestCase):
             if not stored:
                 pending.pop("first_chapter_link")
             self.due.return_value = False
-            self.tick(0, FreeWebNovel=[listing(3227, "Later")])
+            self.tick(0, FreeWebNovel=[listing(3227, "Later", "FreeWebNovel")])
             pending = self.state["pending_notification"]
             self.assertEqual("first_chapter_link" in pending, stored)
             self.due.return_value = True
@@ -272,7 +277,7 @@ class PendingTests(unittest.TestCase):
         url = "https://telegra.ph/3226-Lantern-10-25"
         pending["emergency_provenance"] = dict(source="Telegram", chapter=3226, evidence_url=url)
         self.due.return_value = False
-        self.tick(0, FreeWebNovel=[listing(3227, "Later")])
+        self.tick(0, FreeWebNovel=[listing(3227, "Later", "FreeWebNovel")])
         self.assertEqual(self.state["pending_notification"]["first_chapter_link"]["url"], url)
         self.due.return_value = True
         self.tick(5)
@@ -284,7 +289,7 @@ class PendingTests(unittest.TestCase):
         self.legacy()
         original = copy.deepcopy(self.state)
         self.tick(0, Telegram=[listing(3226, "Conflict", "Telegram")],
-                  FreeWebNovel=[listing(3227, "Later")])
+                  FreeWebNovel=[listing(3227, "Later", "FreeWebNovel")])
         held = copy.deepcopy(self.state)
         self.assertEqual(self.classify(original, held), "applicable")
         for bad in [[], [True], [3225], [3226, 3226], [3228], "3226"]:
@@ -305,7 +310,7 @@ class PendingTests(unittest.TestCase):
         forged = copy.deepcopy(held)
         forged["pending_notification"]["public_provenance"]["history"]["title"] = "Fabricated"
         self.assertEqual(self.classify(original, forged), "conflicting")
-        self.tick(20, FreeWebNovel=[listing()])
+        self.tick(20, FreeWebNovel=[listing(name="FreeWebNovel")])
         self.assertEqual(self.classify(held, self.state), "applicable")
 
     @staticmethod
@@ -327,7 +332,7 @@ class PendingTests(unittest.TestCase):
             if not finish.wait(10):
                 raise AssertionError("coordinator did not wait")
             return {"NovelFull": rows, "Telegram": [listing(3228, "Different", "Telegram")],
-                    "FreeWebNovel": [listing()]}
+                    "FreeWebNovel": [listing(name="FreeWebNovel")]}
 
         self.collect.side_effect = scan
         with ThreadPoolExecutor() as pool:
@@ -354,10 +359,10 @@ class PendingTests(unittest.TestCase):
         self.send.reset_mock(side_effect=True)
         resumed = check("Rentry", page(3228, "Last"), page(3227, "Later"), placeholder(3229),
                         baseline=public_scan.Baseline.from_state(self.state))
-        self.tick(20, Rentry=resumed, FreeWebNovel=[listing(3226, "Disputed")])
+        self.tick(20, Rentry=resumed, FreeWebNovel=[listing(3226, "Disputed", "FreeWebNovel")])
         self.send.assert_not_called()
         self.assertEqual(self.state["public_checkpoint"]["chapter"], 3227)
         self.assertEqual(self.state["pending_notification"]["latest_pending_chapter"], 3227)
-        self.tick(40, Rentry=resumed, FreeWebNovel=[listing()])
+        self.tick(40, Rentry=resumed, FreeWebNovel=[listing(name="FreeWebNovel")])
         self.assertEqual(self.state["latest_seen"], 3228)
         self.send.assert_called_once()

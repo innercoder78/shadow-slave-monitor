@@ -48,7 +48,8 @@ PUBLIC_SOURCE_RECOVERY_PROBE_WINDOW = timedelta(minutes=5)
 # Bump when materially changed public-source parsing should invalidate failure
 # suppression accumulated under an older parser implementation.
 # Revision 11 repairs structured chapter rows for one source.
-PUBLIC_SOURCE_PARSER_REVISION = 11
+# Revision 12 repairs listing extraction for currently enabled public sources.
+PUBLIC_SOURCE_PARSER_REVISION = 12
 MIN_CHAPTER = 1
 MAX_CHAPTER = 10000
 TITLE_MAX_LENGTH = 180
@@ -105,12 +106,12 @@ PUBLIC_SITES: tuple[SourceConfig, ...] = (
     SourceConfig("Telegram", "https://t.me/s/shadow_slave_fastes", True, ("t.me", "telegram.me", "www.t.me")),
     SourceConfig("Novel Buddy", "https://novelbuddy.me/shadow-slave", True, ("novelbuddy.me", "www.novelbuddy.me")),
     SourceConfig("ShadowSlave.Space", "https://shadowslave.space", True, ("shadowslave.space", "www.shadowslave.space")),
-    SourceConfig("FreeWebNovel", "https://freewebnovel.com/novel/shadow-slave", True, ("freewebnovel.com", "www.freewebnovel.com")),
+    SourceConfig("FreeWebNovel", "https://freewebnovel.com/novel/shadow-slave", False, ("freewebnovel.com", "www.freewebnovel.com")),
     # Disabled references only; their parsers are available to isolated diagnostics.
     SourceConfig("Novel Phoenix", "https://novelphoenix.com/novel/shadow-slave/chapters", False, ("novelphoenix.com", "www.novelphoenix.com")),
     SourceConfig("NovelPing", "https://novelping.com/book/shadow-slave", False, ("novelping.com", "www.novelping.com")),
     SourceConfig("SSNovel", "https://ssnovel.app", False, ("ssnovel.app", "www.ssnovel.app")),
-    SourceConfig("NovelFull", "https://novelfull.com/shadow-slave.html", True, ("novelfull.com", "www.novelfull.com")),
+    SourceConfig("NovelFull", "https://novelfull.com/shadow-slave.html", False, ("novelfull.com", "www.novelfull.com")),
     SourceConfig("ReadNovelFull", "https://readnovelfull.com/shadow-slave.html", True, ("readnovelfull.com", "www.readnovelfull.com")),
     SourceConfig("FreeWebNovel.net", "https://freewebnovel.net/shadow-slave.html", True, ("freewebnovel.net", "www.freewebnovel.net")),
     # Target-only verification requires title corroboration or independently

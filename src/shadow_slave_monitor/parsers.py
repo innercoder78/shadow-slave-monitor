@@ -17,7 +17,7 @@ import requests
 
 from shadow_slave_monitor.config import MAX_CHAPTER, MIN_CHAPTER, TITLE_MAX_LENGTH, WEBNOVEL_CATALOG_URL, PUBLIC_SITES, SUSPICIOUS_PUBLIC_CHAPTER_JUMP_LIMIT, SourceConfig
 from shadow_slave_monitor.http_client import HttpFetchError, fetch_html, fetch_json, safe_exception_category
-from shadow_slave_monitor.public_evidence import listing_path, title_key, valid_evidence, valid_title
+from shadow_slave_monitor.public_evidence import listing_path, slug_matches, title_key, valid_evidence, valid_title
 from shadow_slave_monitor.models import ChapterReport, VerifiedEmergencyReport
 from shadow_slave_monitor.emergency import RENTRY_EMERGENCY_LIMIT, valid_checkpoint, telegram_emergency_evidence_url
 from shadow_slave_monitor.diagnostics import HtmlDocument, ResponseMetadata, bounded_counters, challenge_suspected, diagnostic_summary, parser_code
@@ -2658,6 +2658,89 @@ def _check_public_identity(site, soup, expected):
             raise ParseError("series_identity_mismatch")
 
 
+_SPACE_LISTING_LABEL = re.compile(
+    r"(?:([0-9]{1,5}) )?(?:Shadow Slave )?Chapter ([0-9]{1,5})(?: New)?(?:\s*[:–—-]\s*(.+))?",
+    re.I,
+)
+
+
+def _visible_markers(soup, pattern):
+    return [
+        marker for marker in soup.find_all(string=re.compile(pattern, re.I))
+        if not isinstance(marker, Comment) and marker.parent and _public_visible(marker.parent)
+    ]
+
+
+def _anchors_after_marker(container, marker, pattern):
+    if container is None:
+        return []
+    descendants = list(container.descendants)
+    try:
+        marker_index = descendants.index(marker)
+    except ValueError:
+        return []
+    anchors = []
+    for item in descendants[marker_index + 1:]:
+        if (getattr(item, "name", None) in {"h1", "h2", "h3", "h4", "h5", "h6"}
+                and item.get_text(" ", strip=True)
+                and not re.search(pattern, item.get_text(" ", strip=True), re.IGNORECASE)):
+            break
+        if getattr(item, "name", None) == "a" and item.get("href"):
+            anchors.append(item)
+    return anchors
+
+
+def _public_latest_anchors(site, soup, marker, pattern):
+    """Collect listing anchors for the current public templates without using catalogs."""
+    if site.name == "ShadowSlave.Space":
+        container = marker.find_parent("section") or marker.find_parent(["article", "div", "main"])
+        return _anchors_after_marker(container, marker, pattern)
+    if site.name == "FreeWebNovel.net":
+        wrap = marker.find_parent(["section", "article", "div"])
+        anchors = _anchors_after_marker(wrap, marker, pattern)
+        if anchors:
+            return anchors
+        listing = wrap.find_next_sibling() if wrap is not None else None
+        if (listing and listing.name in {"div", "ul", "ol"}
+                and not listing.find(re.compile(r"^h[1-6]$"))):
+            return listing.find_all("a", href=True)
+        return []
+    return _latest_anchors(soup, marker, pattern, public=True)
+
+
+def _shadowslave_space_listing_match(text):
+    normalized = re.sub(r"\s+", " ", text or "").strip()
+    match = _SPACE_LISTING_LABEL.fullmatch(normalized)
+    if not match or match[1] and match[1] != match[2]:
+        return None
+    if match[3] and (not _normalized_title(match[3]) or is_non_chapter_title(match[3])):
+        return None
+    return match
+
+
+def _shadowslave_space_public_candidate(anchor, base_url):
+    """Accept listing cards whose visible label agrees with decorative number/New text."""
+    visible = _public_text(anchor)
+    full = " ".join(anchor.get_text(" ", strip=True).split())
+    visible_match = _shadowslave_space_listing_match(visible)
+    if not visible_match:
+        return None
+    if full.split() != visible.split():
+        full_match = _shadowslave_space_listing_match(full)
+        if not full_match or full_match[2] != visible_match[2]:
+            return None
+        if full_match[3] and visible_match[3] and (
+                _normalized_title(full_match[3]) != _normalized_title(visible_match[3])):
+            return None
+        title = visible_match[3] or full_match[3]
+    else:
+        title = visible_match[3]
+    link = shadowslave_space_candidate_from_anchor(anchor, base_url)
+    if not link or str(link.chapter) != visible_match[2]:
+        return None
+    return ChapterReport("", link.chapter, clean_title(title) if title else None, link.url)
+
+
 def _public_anchors(site, soup):
     pattern = r"^\s*(?:\d+\s+)?Latest\s+Chapters?\b"
     if site.name == "Novel Buddy":
@@ -2665,6 +2748,13 @@ def _public_anchors(site, soup):
     if site.name == "ReadNovelFull":
         pattern = r"^\s*Latest\s+chapter\s*:?\s*$"
     markers = soup.find_all(string=re.compile(pattern, re.I))
+    if site.name in {"ShadowSlave.Space", "FreeWebNovel.net"}:
+        visible = _visible_markers(soup, pattern)
+        if not markers and site.name != "ReadNovelFull":
+            return False, soup.find_all("a", href=True)
+        if len(visible) != 1:
+            raise ParseError("chapter_data_missing")
+        return True, _public_latest_anchors(site, soup, visible[0], pattern)
     if not markers and site.name != "ReadNovelFull":
         return False, soup.find_all("a", href=True)
     if len(markers) != 1 or not _public_visible(markers[0].parent):
@@ -2675,20 +2765,12 @@ def _public_anchors(site, soup):
 def _public_numbered(site, anchor, text, scoped):
     # Some legacy parsers intentionally accept a bare href when a target is
     # known. Independent publication requires a visible release label as well.
+    if site.name == "ShadowSlave.Space":
+        return _shadowslave_space_public_candidate(anchor, site.url)
     if not text or text.split() != anchor.get_text(" ", strip=True).split():
         return None
     if site.name == "FreeWebNovel":
         return freewebnovel_candidate_from_anchor(anchor, site.url, allow_title_only=scoped)
-    if site.name == "ShadowSlave.Space":
-        match = re.fullmatch(r"(?:([0-9]{1,5}) )?(?:Shadow Slave )?Chapter ([0-9]{1,5})"
-                             r"(?: New|\s*[:–—-]\s*(.+))?", text, re.I)
-        if not match or match[1] and match[1] != match[2]:
-            return None
-        if match[3]:
-            if not _normalized_title(match[3]) or is_non_chapter_title(match[3]):
-                return None
-            link = shadowslave_space_candidate_from_anchor(anchor, site.url)
-            return ChapterReport("", link.chapter, clean_title(match[3]), link.url) if link else None
     elif site.name == "Novel Buddy":
         if not parse_novel_buddy_chapter_text(text) and not _title_only_label(_NOVEL_BUDDY_TIME.sub("", text)):
             return None
@@ -2822,6 +2904,7 @@ def check_public_listing(
     else:
         scoped, anchors = _public_anchors(site, soup)
         candidates = []
+        first_listing = True
         for index, anchor in enumerate(anchors):
             href = anchor.get("href")
             text = _public_text(anchor) if _public_href(href) else ""
@@ -2831,12 +2914,19 @@ def check_public_listing(
                     r"\bCh(?:apter)?\.?\s*([0-9]{1,5})\b", text, re.I)):
                 veto.add(int(path[1]))
                 report = None
-            if scoped and index == 0 and not report:
-                if (site.name == "ReadNovelFull" and len(anchors) != 1
-                        or not _unchanged_title(site, anchor, baseline, baseline_title)):
-                    raise ParseError("chapter_data_invalid")
-                unchanged = True
+            # Homepage listings may begin with a non-chapter control link.
+            first_claim = path if site.name == "ShadowSlave.Space" else index == 0
+            if scoped and first_listing and first_claim:
+                first_listing = False
+                if not report:
+                    if (site.name == "ReadNovelFull" and len(anchors) != 1
+                            or not _unchanged_title(site, anchor, baseline, baseline_title)):
+                        raise ParseError("chapter_data_invalid")
+                    unchanged = True
             if report:
+                if (site.name == "FreeWebNovel.net" and report.title and path and path.lastindex == 2
+                        and not slug_matches(site.name, path[2], report.title)):
+                    raise ParseError("chapter_data_invalid")
                 if unchanged and report.chapter > baseline:
                     raise ParseError("chapter_candidates_ambiguous")
                 candidates.append(report)

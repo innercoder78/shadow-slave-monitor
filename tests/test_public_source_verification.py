@@ -135,7 +135,7 @@ class VerifiedSourceIntegrationTests(RetainedParserCase):
 
     def test_peer_failure_preserves_verified_reader_notification_title(self):
         state = waiting_state()
-        peer = next(site for site in PUBLIC_SITES if site.name == "NovelFull")
+        peer = next(site for site in PUBLIC_SITES if site.name == "ReadNovelFull")
         original_check = monitor.check_public_site
         def check(site, *context):
             if site == peer:
@@ -158,7 +158,7 @@ class VerifiedSourceIntegrationTests(RetainedParserCase):
     def test_unavailable_reader_detail_is_isolated_and_never_notifies(self):
         result = RunResult()
         failures = {}
-        peer = next(site for site in PUBLIC_SITES if site.name == "NovelFull")
+        peer = next(site for site in PUBLIC_SITES if site.name == "ReadNovelFull")
         peer_report = ChapterReport(peer.name, 3193, "Verified peer", peer.url)
         original_check = monitor.check_public_site
         def check(site, *context):

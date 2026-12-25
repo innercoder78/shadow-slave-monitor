@@ -399,7 +399,7 @@ def _checkpoint(chapter: int) -> dict:
 class PerSourceChapterLinkTests(unittest.TestCase):
     telegram_url = "https://telegra.ph/3279-First-New-12-23"
     rentry_url = "https://rentry.co/3279ss"
-    listing_url = "https://freewebnovel.com/novel/shadow-slave/chapter-3279"
+    listing_url = "https://freewebnovel.net/shadow-slave/chapter-3279-first-new.html"
 
     def links(self) -> tuple[ReadingLink, ReadingLink]:
         return (
@@ -529,11 +529,11 @@ class PerSourceChapterLinkTests(unittest.TestCase):
     def test_release_selects_every_verified_first_chapter_destination(self) -> None:
         evidence = [
             dict(source="Telegram", chapter=3279, title="First New", url=self.telegram_url),
-            dict(source="FreeWebNovel", chapter=3279, title="First New", url=self.listing_url),
+            dict(source="FreeWebNovel.net", chapter=3279, title="First New", url=self.listing_url),
             dict(source="Rentry", chapter=3279, title="First New", url=self.rentry_url,
                  checkpoint=_checkpoint(3279)),
         ]
-        selected = first_chapter_reading_links(evidence, 3279, ["Telegram", "FreeWebNovel", "Rentry"])
+        selected = first_chapter_reading_links(evidence, 3279, ["Telegram", "FreeWebNovel.net", "Rentry"])
         self.assertEqual([(link.source, link.url) for link in selected],
                          [("Telegram", self.telegram_url), ("Rentry", self.rentry_url)])
         report, proof = release({"latest_seen": 3278, "pending_notification": None}, evidence)
@@ -543,6 +543,6 @@ class PerSourceChapterLinkTests(unittest.TestCase):
         body = notification_body(3278, report)
         self.assertIn(f"Telegram [{self.telegram_url}]", body)
         self.assertIn(f"Rentry [{self.rentry_url}]", body)
-        self.assertIn("FreeWebNovel [https://freewebnovel.com/novel/shadow-slave]", body)
+        self.assertIn("FreeWebNovel.net [https://freewebnovel.net/shadow-slave.html]", body)
         self.assertEqual({row["source"] for row in proof["evidence"]},
-                         {"Telegram", "FreeWebNovel", "Rentry"})
+                         {"Telegram", "FreeWebNovel.net", "Rentry"})
