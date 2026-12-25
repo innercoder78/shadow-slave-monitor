@@ -1,6 +1,6 @@
 {
-  "latest_seen": 3281,
-  "latest_title": "Marching Legions",
+  "latest_seen": 3282,
+  "latest_title": "Gift of Life",
   "latest_url": "https://rentry.co/",
   "latest_webnovel": 3266,
   "latest_webnovel_title": "Four Invasions",
@@ -30,36 +30,36 @@
     }
   },
   "public_provenance": {
-    "baseline": 3280,
+    "baseline": 3281,
     "evidence": [
       {
         "source": "Rentry",
-        "chapter": 3281,
-        "title": "Marching Legions",
-        "url": "https://rentry.co/3281ss",
+        "chapter": 3282,
+        "title": "Gift of Life",
+        "url": "https://rentry.co/3282ss",
         "checkpoint": {
           "version": 1,
-          "chapter": 3281,
-          "url": "https://rentry.co/3281ss",
-          "anchor_chapter": 3278,
+          "chapter": 3282,
+          "url": "https://rentry.co/3282ss",
+          "anchor_chapter": 3281,
           "anchor_type": "matched_title",
-          "anchor_value": "Grand Finale",
-          "digest": "1922d5b7939fbcdd6b986523c185a6c4e40c77499fcdedd715a4006f68a09a8b"
+          "anchor_value": "Marching Legions",
+          "digest": "db6f086fdda960e5aa5295aa7bd489aaa5107fb057773f034c7e9b9e842caaed"
         }
       }
     ]
   },
   "public_checkpoint": {
     "version": 1,
-    "chapter": 3281,
-    "url": "https://rentry.co/3281ss",
-    "anchor_chapter": 3278,
+    "chapter": 3282,
+    "url": "https://rentry.co/3282ss",
+    "anchor_chapter": 3281,
     "anchor_type": "matched_title",
-    "anchor_value": "Grand Finale",
-    "digest": "1922d5b7939fbcdd6b986523c185a6c4e40c77499fcdedd715a4006f68a09a8b"
+    "anchor_value": "Marching Legions",
+    "digest": "db6f086fdda960e5aa5295aa7bd489aaa5107fb057773f034c7e9b9e842caaed"
   },
-  "public_cycle": 1998016,
+  "public_cycle": 1998017,
   "public_scan_health": "healthy",
-  "updated_at": "2026-12-25T16:00:35+00:00",
+  "updated_at": "2026-12-25T16:15:25+00:00",
   "public_cycle_seconds": 900
 }
