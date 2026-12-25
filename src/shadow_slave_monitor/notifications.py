@@ -11,7 +11,7 @@ import requests
 
 from shadow_slave_monitor.config import NTFY_BASE_URL, NTFY_BODY_MAX_BYTES, NTFY_CONNECT_TIMEOUT_SECONDS, NTFY_READ_TIMEOUT_SECONDS, PENDING_RETRY_DELAYS_SECONDS, PENDING_RETRY_MAX_DELAY_SECONDS, PUBLIC_SITES
 from shadow_slave_monitor.http_client import safe_exception_category
-from shadow_slave_monitor.models import ChapterReport, ReadingLink, first_new_chapter
+from shadow_slave_monitor.models import ChapterReport, ReadingLink, first_new_chapter, unique_reading_links
 from shadow_slave_monitor.parsers import ParseError, chapter_validity_category, rentry_chapter_url
 from shadow_slave_monitor.public_evidence import public_coverage
 from shadow_slave_monitor.state_manager import parse_int
@@ -62,26 +62,45 @@ def source_names(source: str, coverage: tuple[tuple[str, int], ...] = ()) -> lis
     return [*known, *(name for name in unique if name not in configured)]
 
 
-def reading_link_for_report(previous_seen: int | None, report: ChapterReport) -> ReadingLink | None:
+def _ordered_reading_links(links: tuple[ReadingLink, ...], names: list[str]) -> tuple[ReadingLink, ...]:
+    by_source = {link.source: link for link in unique_reading_links(links)}
+    return tuple(by_source[name] for name in names if name in by_source)
+
+
+def reading_links_for_report(previous_seen: int | None, report: ChapterReport) -> tuple[ReadingLink, ...]:
     first = first_new_chapter(previous_seen, report.chapter)
     names = source_names(report.source, report.coverage)
-    if report.reading_link and report.reading_link.matches(first, names):
-        return report.reading_link
+    candidates = [*report.reading_links]
+    if report.reading_link:
+        candidates.append(report.reading_link)
+    links = [link for link in candidates if link.matches(first, names)]
     # Ordinary exact-target attribution already verifies publication for this source,
     # even when the aggregate URL belongs to another member of the report.
     if (first is not None and first == report.chapter and "Rentry" in names
-            and report.strategy not in {"emergency", "pending", "public"}):
-        return ReadingLink("Rentry", first, rentry_chapter_url(first))
-    return None
+            and report.strategy not in {"emergency", "pending", "public"}
+            and not any(link.source == "Rentry" for link in links)):
+        synthesized = ReadingLink("Rentry", first, rentry_chapter_url(first))
+        if synthesized.matches(first, names):
+            links.append(synthesized)
+    return _ordered_reading_links(tuple(links), names)
 
 
-def source_lines(source: str, *, reading_link: ReadingLink | None = None, include_urls: bool = True,
+def reading_link_for_report(previous_seen: int | None, report: ChapterReport) -> ReadingLink | None:
+    links = reading_links_for_report(previous_seen, report)
+    return links[0] if links else None
+
+
+def source_lines(source: str, *, reading_link: ReadingLink | None = None,
+                 reading_links: tuple[ReadingLink, ...] = (), include_urls: bool = True,
                  coverage: tuple[tuple[str, int], ...] = ()) -> list[str]:
     names = source_names(source, coverage)
     configured_urls = {site.name: site.url for site in PUBLIC_SITES}
+    destinations = {link.source: link.url for link in reading_links}
+    if reading_link:
+        destinations.setdefault(reading_link.source, reading_link.url)
     lines = []
     for name in names:
-        url = reading_link.url if reading_link and reading_link.source == name else configured_urls.get(name)
+        url = destinations.get(name) or configured_urls.get(name)
         # Unknown historical attribution remains visible, but its stored URL is untrusted.
         label = _SOURCE_DISPLAY_NAMES.get(name, name)
         numbers = [str(n) for n in sorted({number for site, number in coverage if site == name})]
@@ -112,7 +131,8 @@ def notification_body(previous_seen: int | None, latest: ChapterReport) -> str:
     def build(lines: list[str], chapter_line: str = latest_line) -> str:
         return "\n".join([availability, chapter_line, "", heading, *lines])
 
-    body = build(source_lines(latest.source, coverage=coverage, reading_link=reading_link_for_report(previous_seen, latest)))
+    body = build(source_lines(latest.source, coverage=coverage,
+                              reading_links=reading_links_for_report(previous_seen, latest)))
     if _fits_ntfy_body(body):
         return body
 
@@ -183,29 +203,56 @@ def pending_from_report(previous_seen: int | None, latest: ChapterReport, err: N
         "last_http_status": status,
     }
 
-    link = reading_link_for_report(previous_seen, latest)
-    if link:
-        pending["first_chapter_link"] = asdict(link)
+    _store_pending_reading_links(pending, reading_links_for_report(previous_seen, latest))
     return pending
 
 
-def pending_reading_link(pending: dict[str, Any]) -> ReadingLink | None:
+def _store_pending_reading_links(pending: dict[str, Any], links: tuple[ReadingLink, ...]) -> None:
+    pending.pop("first_chapter_link", None)
+    pending.pop("first_chapter_links", None)
+    if not links:
+        return
+    pending["first_chapter_link"] = asdict(links[0])
+    if len(links) > 1:
+        pending["first_chapter_links"] = [asdict(link) for link in links]
+
+
+def _records_from_pending_links(pending: dict[str, Any]) -> list[object]:
+    records: list[object] = []
+    stored = pending.get("first_chapter_links")
+    if isinstance(stored, list):
+        records.extend(stored)
+    if "first_chapter_link" in pending:
+        records.append(pending["first_chapter_link"])
+    return records
+
+
+def pending_reading_links(pending: dict[str, Any], *, stored_only: bool = False) -> tuple[ReadingLink, ...]:
     latest = pending["latest_pending_chapter"]
     first = first_new_chapter(pending.get("previous_seen"), latest)
     if first is None or first != pending.get("first_pending_chapter"):
-        return None
+        return ()
     sources = pending["sources"]
-    if "first_chapter_link" in pending:
-        return ReadingLink.from_record(pending["first_chapter_link"], first, sources)
+    stored_present = "first_chapter_link" in pending or "first_chapter_links" in pending
+    links = [link for record in _records_from_pending_links(pending)
+             if (link := ReadingLink.from_record(record, first, sources))]
+    if stored_present or stored_only:
+        return _ordered_reading_links(tuple(links), sources)
     # Older writers saved only the endpoint. It proves the start of a single release.
     if first == latest and "public_provenance" not in pending:
         record = pending.get("emergency_provenance")
         if record:
             link = ReadingLink(record["source"], record["chapter"], record["evidence_url"])
-            return link if link.matches(first, sources) else None
+            return (link,) if link.matches(first, sources) else ()
         if "Rentry" in sources:
-            return ReadingLink("Rentry", first, rentry_chapter_url(first))
-    return None
+            link = ReadingLink("Rentry", first, rentry_chapter_url(first))
+            return (link,) if link.matches(first, sources) else ()
+    return ()
+
+
+def pending_reading_link(pending: dict[str, Any]) -> ReadingLink | None:
+    links = pending_reading_links(pending)
+    return links[0] if links else None
 
 
 def report_from_pending(pending: dict[str, Any]) -> tuple[int | None, ChapterReport]:
@@ -217,9 +264,12 @@ def report_from_pending(pending: dict[str, Any]) -> tuple[int | None, ChapterRep
     coverage = public_coverage(proof) if proof else ()
     if proof:
         source = ", ".join(dict.fromkeys(row["source"] for row in proof["evidence"]))
+    stored = pending_reading_links(pending, stored_only=True)
+    reconstructed = pending_reading_links(pending)
     return previous_seen, ChapterReport(source, int(pending["latest_pending_chapter"]), pending.get("title"),
                                         pending.get("url", ""), strategy, coverage=coverage,
-                                        reading_link=pending_reading_link(pending))
+                                        reading_link=reconstructed[0] if reconstructed else None,
+                                        reading_links=stored)
 
 def pending_due(pending: dict[str, Any]) -> bool:
     due = parse_iso_datetime(pending.get("next_retry_at"))
@@ -243,11 +293,12 @@ def merge_pending(
         return pending_from_report(previous_seen, latest, err)
     if latest.chapter < pending["latest_pending_chapter"]:
         return pending
-    original_link = pending_reading_link(pending)
+    original_links = pending_reading_links(pending)
     if (latest.strategy == "public" and "first_chapter_link" not in pending
+            and "first_chapter_links" not in pending
             and "emergency_provenance" not in pending):
         # A legacy fallback URL reconstructed for display is not stored proof.
-        original_link = None
+        original_links = ()
     if latest.chapter > pending["latest_pending_chapter"]:
         pending.pop("emergency_provenance", None)
         pending.pop("public_provenance", None)
@@ -261,10 +312,10 @@ def merge_pending(
         existing = ",".join(str(s) for s in pending.get("sources", []))
         pending["sources"] = source_names(f"{existing},{latest.source}")
     first = first_new_chapter(previous_seen, latest.chapter)
-    pending.pop("first_chapter_link", None)
+    kept: list[ReadingLink] = []
     if not destination_conflict and previous_seen == pending["previous_seen"] and first == pending["first_pending_chapter"]:
-        for link in (original_link, reading_link_for_report(previous_seen, latest)):
-            if link and link.matches(first, pending["sources"]):
-                pending["first_chapter_link"] = asdict(link)
-                break
+        for link in (*original_links, *reading_links_for_report(previous_seen, latest)):
+            if link.matches(first, pending["sources"]):
+                kept.append(link)
+    _store_pending_reading_links(pending, _ordered_reading_links(tuple(kept), pending["sources"]))
     return pending

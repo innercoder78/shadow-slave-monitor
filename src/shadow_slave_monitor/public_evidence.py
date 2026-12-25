@@ -10,7 +10,7 @@ from shadow_slave_monitor.config import (
     TITLE_MAX_LENGTH,
 )
 from shadow_slave_monitor.emergency import emergency_evidence_url, valid_checkpoint
-from shadow_slave_monitor.models import ReadingLink
+from shadow_slave_monitor.models import ReadingLink, unique_reading_links
 
 SITES = {site.name: site for site in PUBLIC_SITES if site.enabled}
 _SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
@@ -98,6 +98,18 @@ def endpoint(evidence: list[dict]) -> tuple[int, str | None, str]:
     latest = [item for item in evidence if item["chapter"] == chapter]
     title = next((item["title"] for item in latest if item["title"]), None)
     return chapter, title, SITES[latest[0]["source"]].url
+
+
+def first_chapter_reading_links(
+    evidence: list[dict], first: int | None, sources: list[str],
+) -> tuple[ReadingLink, ...]:
+    """Return independently verified first-chapter destinations, one per source."""
+    links = []
+    for row in evidence:
+        link = ReadingLink(row["source"], row["chapter"], row["url"])
+        if link.matches(first, sources):
+            links.append(link)
+    return unique_reading_links(links)
 
 
 def public_coverage(proof: dict) -> tuple[tuple[str, int], ...]:

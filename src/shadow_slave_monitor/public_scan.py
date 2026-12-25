@@ -15,9 +15,10 @@ from shadow_slave_monitor.config import (
 )
 from shadow_slave_monitor.diagnostics import diagnostic_summary
 from shadow_slave_monitor.emergency import RENTRY_EMERGENCY_LIMIT
-from shadow_slave_monitor.models import ChapterReport, ReadingLink, RunResult, VerifiedEmergencyReport
+from shadow_slave_monitor.models import ChapterReport, RunResult, VerifiedEmergencyReport
 from shadow_slave_monitor.public_evidence import (
-    SITES, endpoint, pending_history, public_coverage, title_key, valid_evidence, valid_provenance,
+    SITES, endpoint, first_chapter_reading_links, pending_history, public_coverage, title_key,
+    valid_evidence, valid_provenance,
 )
 
 
@@ -295,9 +296,9 @@ def release(state, evidence):
     coverage = public_coverage(proof)
     names = list(dict.fromkeys(row["source"] for row in evidence))
     first = state["latest_seen"] + 1 if state["latest_seen"] else None
-    links = (ReadingLink(row["source"], row["chapter"], row["url"]) for row in evidence)
-    link = next((link for link in links if link.matches(first, names)), None)
-    report = ChapterReport(", ".join(names), chapter, title, url, "public", coverage=coverage, reading_link=link)
+    links = first_chapter_reading_links(evidence, first, names)
+    report = ChapterReport(", ".join(names), chapter, title, url, "public", coverage=coverage,
+                           reading_link=links[0] if links else None, reading_links=links)
     if not valid_provenance(proof, chapter, title, url):
         raise ValueError("invalid public release evidence")
     return report, proof
