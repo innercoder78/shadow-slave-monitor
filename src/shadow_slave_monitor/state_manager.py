@@ -20,7 +20,7 @@ from shadow_slave_monitor.config import (
     PUBLIC_SOURCE_PARSER_REVISION, STATE_PATH, WATCHDOG_STATE_PATH, WEBNOVEL_EMERGENCY_FAILURE_LIMIT,
 )
 from shadow_slave_monitor.public_evidence import endpoint, public_coverage, valid_provenance
-from shadow_slave_monitor.models import ReadingLink, first_new_chapter
+from shadow_slave_monitor.models import ReadingLink, first_new_chapter, unique_reading_links
 from shadow_slave_monitor.timeutil import iso_now, parse_iso_datetime
 from shadow_slave_monitor.emergency import EMERGENCY_SITES, emergency_evidence_url, valid_checkpoint
 
@@ -303,9 +303,23 @@ def validate_pending(pending: Any, latest_seen: int | None) -> dict[str, Any] | 
     # A historical range can disagree with the delivery baseline. Preserve the
     # endpoint for retry and omit optional evidence when its start is ambiguous.
     if previous_seen == latest_seen and first == first_new_chapter(previous_seen, latest):
-        link = ReadingLink.from_record(pending.get("first_chapter_link"), first, migrated["sources"])
-        if link:
-            migrated["first_chapter_link"] = asdict(link)
+        stored_links = []
+        if "first_chapter_link" in pending:
+            stored_links.append(pending.get("first_chapter_link"))
+        records = pending.get("first_chapter_links")
+        if isinstance(records, list):
+            stored_links.extend(records)
+        links = unique_reading_links([
+            link for record in stored_links
+            if (link := ReadingLink.from_record(record, first, migrated["sources"]))
+        ])
+        if links:
+            order = {name: index for index, name in enumerate(migrated["sources"])}
+            links = tuple(sorted(links, key=lambda link: order.get(link.source, len(order))))
+            primary = ReadingLink.from_record(pending.get("first_chapter_link"), first, migrated["sources"])
+            migrated["first_chapter_link"] = asdict(primary or links[0])
+            if len(links) > 1:
+                migrated["first_chapter_links"] = [asdict(link) for link in links]
     if "emergency_provenance" in pending:
         migrated["emergency_provenance"] = copy.deepcopy(pending["emergency_provenance"])
         if pending.get("sources") != migrated["sources"]:
@@ -322,8 +336,11 @@ def validate_pending(pending: Any, latest_seen: int | None) -> dict[str, Any] | 
         historical_link = proof.get("history", {}).get("first_chapter_link")
         if historical_link and historical_link != link:
             raise StateError("pending historical reading link disagrees with range")
-        if link and not historical_link and not any(
-                all(row[k] == value for k, value in link.items()) for row in proof["evidence"]):
+        evidence_links = [link] if link else []
+        evidence_links.extend(migrated.get("first_chapter_links", []))
+        if not historical_link and any(
+                not any(all(row[k] == value for k, value in item.items()) for row in proof["evidence"])
+                for item in evidence_links):
             raise StateError("pending reading link has no matching publication evidence")
         migrated["public_provenance"] = copy.deepcopy(proof)
     if "conflicted_chapters" in pending:
@@ -331,6 +348,7 @@ def validate_pending(pending: Any, latest_seen: int | None) -> dict[str, Any] | 
         covered = {latest}
         if link := migrated.get("first_chapter_link"):
             covered.add(link["chapter"])
+        covered.update(item["chapter"] for item in migrated.get("first_chapter_links", []))
         if proof := migrated.get("public_provenance"):
             covered.update(number for _, number in public_coverage(proof))
         if (not isinstance(held, list) or not held

@@ -16,6 +16,8 @@ from shadow_slave_monitor.notifications import (
     source_names,
 )
 from shadow_slave_monitor.parsers import ParseError
+from shadow_slave_monitor.public_evidence import first_chapter_reading_links
+from shadow_slave_monitor.public_scan import release
 from shadow_slave_monitor.state_manager import validate_pending
 
 
@@ -386,3 +388,161 @@ class PendingNotificationTests(unittest.TestCase):
         migrated = validate_pending(legacy, 3116)
         self.assertEqual(migrated["sources"], ["Telegram"])
         self.assertEqual(migrated["latest_pending_chapter"], 3117)
+
+
+def _checkpoint(chapter: int) -> dict:
+    return dict(version=1, chapter=chapter, url=f"https://rentry.co/{chapter}ss",
+                anchor_chapter=chapter - 1, anchor_type="matched_title", anchor_value="Prior Title",
+                digest="a" * 64)
+
+
+class PerSourceChapterLinkTests(unittest.TestCase):
+    telegram_url = "https://telegra.ph/3279-First-New-12-23"
+    rentry_url = "https://rentry.co/3279ss"
+    listing_url = "https://freewebnovel.com/novel/shadow-slave/chapter-3279"
+
+    def links(self) -> tuple[ReadingLink, ReadingLink]:
+        return (
+            ReadingLink("Telegram", 3279, self.telegram_url),
+            ReadingLink("Rentry", 3279, self.rentry_url),
+        )
+
+    def report(self, *, chapter: int = 3279, sources: str = "Telegram, FreeWebNovel, Rentry",
+               links: tuple[ReadingLink, ...] | None = None, coverage: tuple[tuple[str, int], ...] = (),
+               strategy: str = "public") -> ChapterReport:
+        verified = self.links() if links is None else links
+        return ChapterReport(sources, chapter, "First New", "https://rentry.co/", strategy,
+                             coverage=coverage, reading_link=verified[0] if verified else None,
+                             reading_links=verified)
+
+    def test_single_source_keeps_its_verified_chapter_url(self) -> None:
+        report = ChapterReport("Rentry", 3279, "First New", "https://rentry.co/", "public",
+                               reading_link=ReadingLink("Rentry", 3279, self.rentry_url))
+        body = notification_body(3278, report)
+        self.assertEqual(body.splitlines()[4:], [f"Rentry [{self.rentry_url}]"])
+        self.assertNotIn("https://rentry.co/]", body)
+
+    def test_every_verified_source_receives_the_first_new_chapter_url(self) -> None:
+        body = notification_body(3278, self.report())
+        self.assertEqual(body.splitlines()[4:], [
+            f"Telegram [{self.telegram_url}]",
+            "FreeWebNovel [https://freewebnovel.com/novel/shadow-slave]",
+            f"Rentry [{self.rentry_url}]",
+        ])
+        self.assertNotIn(self.listing_url, body)
+        self.assertNotIn("3280", body)
+
+    def test_only_sources_that_verified_the_first_new_chapter_receive_direct_urls(self) -> None:
+        telegram, rentry = self.links()
+        body = notification_body(3278, self.report(links=(telegram,)))
+        self.assertEqual(body.splitlines()[4:], [
+            f"Telegram [{self.telegram_url}]",
+            "FreeWebNovel [https://freewebnovel.com/novel/shadow-slave]",
+            "Rentry [https://rentry.co/]",
+        ])
+        body = notification_body(3278, self.report(links=(rentry,)))
+        self.assertEqual(body.splitlines()[4:], [
+            "Telegram [https://t.me/s/shadow_slave_fastes]",
+            "FreeWebNovel [https://freewebnovel.com/novel/shadow-slave]",
+            f"Rentry [{self.rentry_url}]",
+        ])
+
+    def test_multi_chapter_links_stay_on_the_first_new_chapter(self) -> None:
+        coverage = (("Telegram", 3279), ("Telegram", 3280), ("FreeWebNovel", 3280),
+                    ("Rentry", 3279), ("Rentry", 3280))
+        later = (
+            ReadingLink("Telegram", 3280, "https://telegra.ph/3280-Later-12-23"),
+            ReadingLink("Rentry", 3280, "https://rentry.co/3280ss"),
+        )
+        body = notification_body(3278, self.report(chapter=3280, coverage=coverage))
+        self.assertIn("Telegram (3279, 3280) [" + self.telegram_url + "]", body)
+        self.assertIn("Rentry (3279, 3280) [" + self.rentry_url + "]", body)
+        self.assertIn("FreeWebNovel (3280) [https://freewebnovel.com/novel/shadow-slave]", body)
+        self.assertNotIn("3280ss", body)
+        self.assertNotIn("telegra.ph/3280-", body)
+        rejected = notification_body(3278, self.report(chapter=3280, links=later, coverage=coverage))
+        self.assertIn("Telegram (3279, 3280) [https://t.me/s/shadow_slave_fastes]", rejected)
+        self.assertIn("Rentry (3279, 3280) [https://rentry.co/]", rejected)
+        self.assertNotIn(later[0].url, rejected)
+        self.assertNotIn(later[1].url, rejected)
+
+    def test_invalid_or_mismatched_chapter_urls_fall_back_to_general_urls(self) -> None:
+        telegram, rentry = self.links()
+        bad = (
+            ReadingLink("Telegram", 3279, "https://t.me/shadow_slave_fastes/3279"),
+            ReadingLink("Rentry", 3279, "https://rentry.co/3280ss"),
+            ReadingLink("FreeWebNovel", 3279, self.listing_url),
+            ReadingLink("Telegram", 3279, telegram.url + "?token=private"),
+            ReadingLink("Rentry", 3280, rentry.url),
+        )
+        body = notification_body(3278, self.report(links=bad))
+        self.assertEqual(body.splitlines()[4:], [
+            "Telegram [https://t.me/s/shadow_slave_fastes]",
+            "FreeWebNovel [https://freewebnovel.com/novel/shadow-slave]",
+            "Rentry [https://rentry.co/]",
+        ])
+        self.assertNotIn("token=private", body)
+        self.assertNotIn(self.listing_url, body)
+
+    def test_pending_retry_preserves_every_verified_first_chapter_link(self) -> None:
+        report = self.report()
+        original = notification_body(3278, report)
+        pending = pending_from_report(3278, report)
+        self.assertEqual(pending["first_chapter_link"]["url"], self.telegram_url)
+        self.assertEqual([row["url"] for row in pending["first_chapter_links"]],
+                         [self.telegram_url, self.rentry_url])
+        restored = validate_pending(pending, 3278)
+        self.assertEqual(validate_pending(restored, 3278), restored)
+        previous, reconstructed = report_from_pending(restored)
+        self.assertEqual(notification_body(previous, reconstructed), original)
+        later = self.report(links=(self.links()[0],))
+        merged = merge_pending(restored, 3278, later)
+        self.assertEqual(notification_body(*report_from_pending(merged)), original)
+        self.assertEqual(merged["first_pending_chapter"], 3278 + 1)
+        self.assertEqual(merged["next_retry_at"], restored["next_retry_at"])
+
+    def test_legacy_pending_without_multi_link_data_keeps_the_stored_destination(self) -> None:
+        pending = pending_from_report(3278, self.report(links=(self.links()[0],)))
+        self.assertNotIn("first_chapter_links", pending)
+        pending["sources"] = ["Telegram", "FreeWebNovel", "Rentry"]
+        loaded = validate_pending(pending, 3278)
+        self.assertNotIn("first_chapter_links", loaded)
+        body = notification_body(*report_from_pending(loaded))
+        self.assertEqual(body.splitlines()[4:], [
+            f"Telegram [{self.telegram_url}]",
+            "FreeWebNovel [https://freewebnovel.com/novel/shadow-slave]",
+            "Rentry [https://rentry.co/]",
+        ])
+
+    def test_body_limit_drops_every_chapter_url_before_source_names(self) -> None:
+        report = self.report()
+        expected = (
+            "There is 1 new chapter available on the free sites.\n"
+            "Latest Chapter: 3279 — First New\n\nSOURCES:\n"
+            "Telegram\nFreeWebNovel\nRentry"
+        )
+        with patch("shadow_slave_monitor.notifications.NTFY_BODY_MAX_BYTES", len(expected.encode("utf-8"))):
+            body = notification_body(3278, report)
+        self.assertEqual(body, expected)
+        self.assertNotIn("https://", body)
+
+    def test_release_selects_every_verified_first_chapter_destination(self) -> None:
+        evidence = [
+            dict(source="Telegram", chapter=3279, title="First New", url=self.telegram_url),
+            dict(source="FreeWebNovel", chapter=3279, title="First New", url=self.listing_url),
+            dict(source="Rentry", chapter=3279, title="First New", url=self.rentry_url,
+                 checkpoint=_checkpoint(3279)),
+        ]
+        selected = first_chapter_reading_links(evidence, 3279, ["Telegram", "FreeWebNovel", "Rentry"])
+        self.assertEqual([(link.source, link.url) for link in selected],
+                         [("Telegram", self.telegram_url), ("Rentry", self.rentry_url)])
+        report, proof = release({"latest_seen": 3278, "pending_notification": None}, evidence)
+        self.assertEqual(report.chapter, 3279)
+        self.assertEqual([link.url for link in report.reading_links], [self.telegram_url, self.rentry_url])
+        self.assertEqual(report.reading_link.url, self.telegram_url)
+        body = notification_body(3278, report)
+        self.assertIn(f"Telegram [{self.telegram_url}]", body)
+        self.assertIn(f"Rentry [{self.rentry_url}]", body)
+        self.assertIn("FreeWebNovel [https://freewebnovel.com/novel/shadow-slave]", body)
+        self.assertEqual({row["source"] for row in proof["evidence"]},
+                         {"Telegram", "FreeWebNovel", "Rentry"})

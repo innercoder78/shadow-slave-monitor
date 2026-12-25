@@ -46,6 +46,14 @@ class Health(StrEnum):
     DEGRADED = "degraded"
     FAILED = "failed"
 
+def unique_reading_links(links: tuple[ReadingLink, ...] | list[ReadingLink]) -> tuple[ReadingLink, ...]:
+    """Keep the first verified destination for each source."""
+    unique: dict[str, ReadingLink] = {}
+    for link in links:
+        unique.setdefault(link.source, link)
+    return tuple(unique.values())
+
+
 @dataclass(frozen=True, slots=True)
 class ChapterReport:
     source: str
@@ -55,6 +63,7 @@ class ChapterReport:
     strategy: str = "unknown"
     coverage: tuple[tuple[str, int], ...] = field(default=(), kw_only=True)
     reading_link: ReadingLink | None = field(default=None, kw_only=True)
+    reading_links: tuple[ReadingLink, ...] = field(default=(), kw_only=True)
 
 @dataclass(frozen=True, slots=True)
 class VerifiedEmergencyReport(ChapterReport):
