@@ -1,6 +1,6 @@
 {
-  "latest_seen": 3282,
-  "latest_title": "Gift of Life",
+  "latest_seen": 3283,
+  "latest_title": "The First Defeat of Victory",
   "latest_url": "https://rentry.co/",
   "latest_webnovel": 3266,
   "latest_webnovel_title": "Four Invasions",
@@ -30,36 +30,36 @@
     }
   },
   "public_provenance": {
-    "baseline": 3281,
+    "baseline": 3282,
     "evidence": [
       {
         "source": "Rentry",
-        "chapter": 3282,
-        "title": "Gift of Life",
-        "url": "https://rentry.co/3282ss",
+        "chapter": 3283,
+        "title": "The First Defeat of Victory",
+        "url": "https://rentry.co/3283ss",
         "checkpoint": {
           "version": 1,
-          "chapter": 3282,
-          "url": "https://rentry.co/3282ss",
-          "anchor_chapter": 3281,
+          "chapter": 3283,
+          "url": "https://rentry.co/3283ss",
+          "anchor_chapter": 3282,
           "anchor_type": "matched_title",
-          "anchor_value": "Marching Legions",
-          "digest": "db6f086fdda960e5aa5295aa7bd489aaa5107fb057773f034c7e9b9e842caaed"
+          "anchor_value": "Gift of Life",
+          "digest": "44b73422ed24265059401ad76bd7dc97fc5bbea6c7ebc1ffdbd07cafdc76d63b"
         }
       }
     ]
   },
   "public_checkpoint": {
     "version": 1,
-    "chapter": 3282,
-    "url": "https://rentry.co/3282ss",
-    "anchor_chapter": 3281,
+    "chapter": 3283,
+    "url": "https://rentry.co/3283ss",
+    "anchor_chapter": 3282,
     "anchor_type": "matched_title",
-    "anchor_value": "Marching Legions",
-    "digest": "db6f086fdda960e5aa5295aa7bd489aaa5107fb057773f034c7e9b9e842caaed"
+    "anchor_value": "Gift of Life",
+    "digest": "44b73422ed24265059401ad76bd7dc97fc5bbea6c7ebc1ffdbd07cafdc76d63b"
   },
-  "public_cycle": 1998112,
+  "public_cycle": 1998113,
   "public_scan_health": "healthy",
-  "updated_at": "2026-12-26T16:00:28+00:00",
+  "updated_at": "2026-12-26T16:15:23+00:00",
   "public_cycle_seconds": 900
 }
