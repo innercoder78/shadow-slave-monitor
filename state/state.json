@@ -1,6 +1,6 @@
 {
-  "latest_seen": 3283,
-  "latest_title": "The First Defeat of Victory",
+  "latest_seen": 3284,
+  "latest_title": "Divine Artifex",
   "latest_url": "https://rentry.co/",
   "latest_webnovel": 3266,
   "latest_webnovel_title": "Four Invasions",
@@ -30,36 +30,36 @@
     }
   },
   "public_provenance": {
-    "baseline": 3282,
+    "baseline": 3283,
     "evidence": [
       {
         "source": "Rentry",
-        "chapter": 3283,
-        "title": "The First Defeat of Victory",
-        "url": "https://rentry.co/3283ss",
+        "chapter": 3284,
+        "title": "Divine Artifex",
+        "url": "https://rentry.co/3284ss",
         "checkpoint": {
           "version": 1,
-          "chapter": 3283,
-          "url": "https://rentry.co/3283ss",
-          "anchor_chapter": 3282,
+          "chapter": 3284,
+          "url": "https://rentry.co/3284ss",
+          "anchor_chapter": 3283,
           "anchor_type": "matched_title",
-          "anchor_value": "Gift of Life",
-          "digest": "44b73422ed24265059401ad76bd7dc97fc5bbea6c7ebc1ffdbd07cafdc76d63b"
+          "anchor_value": "The First Defeat of Victory",
+          "digest": "05b1800d0393b59f393fb512a662127fb07816f20989f72204cedf771bbc3d50"
         }
       }
     ]
   },
   "public_checkpoint": {
     "version": 1,
-    "chapter": 3283,
-    "url": "https://rentry.co/3283ss",
-    "anchor_chapter": 3282,
+    "chapter": 3284,
+    "url": "https://rentry.co/3284ss",
+    "anchor_chapter": 3283,
     "anchor_type": "matched_title",
-    "anchor_value": "Gift of Life",
-    "digest": "44b73422ed24265059401ad76bd7dc97fc5bbea6c7ebc1ffdbd07cafdc76d63b"
+    "anchor_value": "The First Defeat of Victory",
+    "digest": "05b1800d0393b59f393fb512a662127fb07816f20989f72204cedf771bbc3d50"
   },
-  "public_cycle": 1998209,
+  "public_cycle": 1998210,
   "public_scan_health": "healthy",
-  "updated_at": "2026-12-27T16:15:22+00:00",
+  "updated_at": "2026-12-27T16:30:27+00:00",
   "public_cycle_seconds": 900
 }
