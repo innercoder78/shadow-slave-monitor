@@ -1,6 +1,6 @@
 {
-  "latest_seen": 3284,
-  "latest_title": "Divine Artifex",
+  "latest_seen": 3285,
+  "latest_title": "Vicious Mockery",
   "latest_url": "https://rentry.co/",
   "latest_webnovel": 3266,
   "latest_webnovel_title": "Four Invasions",
@@ -30,36 +30,36 @@
     }
   },
   "public_provenance": {
-    "baseline": 3283,
+    "baseline": 3284,
     "evidence": [
       {
         "source": "Rentry",
-        "chapter": 3284,
-        "title": "Divine Artifex",
-        "url": "https://rentry.co/3284ss",
+        "chapter": 3285,
+        "title": "Vicious Mockery",
+        "url": "https://rentry.co/3285ss",
         "checkpoint": {
           "version": 1,
-          "chapter": 3284,
-          "url": "https://rentry.co/3284ss",
-          "anchor_chapter": 3283,
+          "chapter": 3285,
+          "url": "https://rentry.co/3285ss",
+          "anchor_chapter": 3284,
           "anchor_type": "matched_title",
-          "anchor_value": "The First Defeat of Victory",
-          "digest": "05b1800d0393b59f393fb512a662127fb07816f20989f72204cedf771bbc3d50"
+          "anchor_value": "Divine Artifex",
+          "digest": "84e34b323d5ef5d78cb6a8cc4bb77f0460bb009ed47489a1afe5b02f11446beb"
         }
       }
     ]
   },
   "public_checkpoint": {
     "version": 1,
-    "chapter": 3284,
-    "url": "https://rentry.co/3284ss",
-    "anchor_chapter": 3283,
+    "chapter": 3285,
+    "url": "https://rentry.co/3285ss",
+    "anchor_chapter": 3284,
     "anchor_type": "matched_title",
-    "anchor_value": "The First Defeat of Victory",
-    "digest": "05b1800d0393b59f393fb512a662127fb07816f20989f72204cedf771bbc3d50"
+    "anchor_value": "Divine Artifex",
+    "digest": "84e34b323d5ef5d78cb6a8cc4bb77f0460bb009ed47489a1afe5b02f11446beb"
   },
-  "public_cycle": 1998305,
-  "public_scan_health": "degraded",
-  "updated_at": "2026-12-28T16:15:24+00:00",
+  "public_cycle": 1998306,
+  "public_scan_health": "healthy",
+  "updated_at": "2026-12-28T16:30:32+00:00",
   "public_cycle_seconds": 900
 }
