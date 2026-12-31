@@ -1,6 +1,6 @@
 {
-  "latest_seen": 3287,
-  "latest_title": "Shifting Odds",
+  "latest_seen": 3288,
+  "latest_title": "A World Born from War",
   "latest_url": "https://rentry.co/",
   "latest_webnovel": 3266,
   "latest_webnovel_title": "Four Invasions",
@@ -30,36 +30,36 @@
     }
   },
   "public_provenance": {
-    "baseline": 3286,
+    "baseline": 3287,
     "evidence": [
       {
         "source": "Rentry",
-        "chapter": 3287,
-        "title": "Shifting Odds",
-        "url": "https://rentry.co/3287ss",
+        "chapter": 3288,
+        "title": "A World Born from War",
+        "url": "https://rentry.co/3288ss",
         "checkpoint": {
           "version": 1,
-          "chapter": 3287,
-          "url": "https://rentry.co/3287ss",
-          "anchor_chapter": 3286,
+          "chapter": 3288,
+          "url": "https://rentry.co/3288ss",
+          "anchor_chapter": 3287,
           "anchor_type": "matched_title",
-          "anchor_value": "A Brief Stalemate",
-          "digest": "2e375ba750f8622748784ca622f3511ee99ac84251121e476dddbf80cbeb866d"
+          "anchor_value": "Shifting Odds",
+          "digest": "09f663fd37139f9286cdfb7dc080b8dd9529654bb5c4b3b5fe295d8f0172c9a7"
         }
       }
     ]
   },
   "public_checkpoint": {
     "version": 1,
-    "chapter": 3287,
-    "url": "https://rentry.co/3287ss",
-    "anchor_chapter": 3286,
+    "chapter": 3288,
+    "url": "https://rentry.co/3288ss",
+    "anchor_chapter": 3287,
     "anchor_type": "matched_title",
-    "anchor_value": "A Brief Stalemate",
-    "digest": "2e375ba750f8622748784ca622f3511ee99ac84251121e476dddbf80cbeb866d"
+    "anchor_value": "Shifting Odds",
+    "digest": "09f663fd37139f9286cdfb7dc080b8dd9529654bb5c4b3b5fe295d8f0172c9a7"
   },
-  "public_cycle": 1998591,
+  "public_cycle": 1998592,
   "public_scan_health": "healthy",
-  "updated_at": "2026-12-31T15:45:22+00:00",
+  "updated_at": "2026-12-31T16:00:38+00:00",
   "public_cycle_seconds": 900
 }
