@@ -1,6 +1,6 @@
 {
-  "latest_seen": 3288,
-  "latest_title": "A World Born from War",
+  "latest_seen": 3289,
+  "latest_title": "Broken Covenant",
   "latest_url": "https://rentry.co/",
   "latest_webnovel": 3266,
   "latest_webnovel_title": "Four Invasions",
@@ -30,36 +30,36 @@
     }
   },
   "public_provenance": {
-    "baseline": 3287,
+    "baseline": 3288,
     "evidence": [
       {
         "source": "Rentry",
-        "chapter": 3288,
-        "title": "A World Born from War",
-        "url": "https://rentry.co/3288ss",
+        "chapter": 3289,
+        "title": "Broken Covenant",
+        "url": "https://rentry.co/3289ss",
         "checkpoint": {
           "version": 1,
-          "chapter": 3288,
-          "url": "https://rentry.co/3288ss",
-          "anchor_chapter": 3287,
+          "chapter": 3289,
+          "url": "https://rentry.co/3289ss",
+          "anchor_chapter": 3288,
           "anchor_type": "matched_title",
-          "anchor_value": "Shifting Odds",
-          "digest": "09f663fd37139f9286cdfb7dc080b8dd9529654bb5c4b3b5fe295d8f0172c9a7"
+          "anchor_value": "A World Born from War",
+          "digest": "bb0aa42336ca6d9b38af4e25664d693feff0ea575d0003d7fa1398a94865485b"
         }
       }
     ]
   },
   "public_checkpoint": {
     "version": 1,
-    "chapter": 3288,
-    "url": "https://rentry.co/3288ss",
-    "anchor_chapter": 3287,
+    "chapter": 3289,
+    "url": "https://rentry.co/3289ss",
+    "anchor_chapter": 3288,
     "anchor_type": "matched_title",
-    "anchor_value": "Shifting Odds",
-    "digest": "09f663fd37139f9286cdfb7dc080b8dd9529654bb5c4b3b5fe295d8f0172c9a7"
+    "anchor_value": "A World Born from War",
+    "digest": "bb0aa42336ca6d9b38af4e25664d693feff0ea575d0003d7fa1398a94865485b"
   },
-  "public_cycle": 1998688,
+  "public_cycle": 1998689,
   "public_scan_health": "healthy",
-  "updated_at": "2027-01-01T16:00:27+00:00",
+  "updated_at": "2027-01-01T16:15:21+00:00",
   "public_cycle_seconds": 900
 }
