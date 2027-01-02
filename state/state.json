@@ -1,6 +1,6 @@
 {
-  "latest_seen": 3289,
-  "latest_title": "Broken Covenant",
+  "latest_seen": 3290,
+  "latest_title": "Star of Ruin / Nephilim",
   "latest_url": "https://rentry.co/",
   "latest_webnovel": 3266,
   "latest_webnovel_title": "Four Invasions",
@@ -30,36 +30,36 @@
     }
   },
   "public_provenance": {
-    "baseline": 3288,
+    "baseline": 3289,
     "evidence": [
       {
         "source": "Rentry",
-        "chapter": 3289,
-        "title": "Broken Covenant",
-        "url": "https://rentry.co/3289ss",
+        "chapter": 3290,
+        "title": "Star of Ruin / Nephilim",
+        "url": "https://rentry.co/3290ss",
         "checkpoint": {
           "version": 1,
-          "chapter": 3289,
-          "url": "https://rentry.co/3289ss",
-          "anchor_chapter": 3288,
+          "chapter": 3290,
+          "url": "https://rentry.co/3290ss",
+          "anchor_chapter": 3289,
           "anchor_type": "matched_title",
-          "anchor_value": "A World Born from War",
-          "digest": "bb0aa42336ca6d9b38af4e25664d693feff0ea575d0003d7fa1398a94865485b"
+          "anchor_value": "Broken Covenant",
+          "digest": "953a855088c28fa210d0e8109fc5e35f270f25630614a48b4758963262c367b4"
         }
       }
     ]
   },
   "public_checkpoint": {
     "version": 1,
-    "chapter": 3289,
-    "url": "https://rentry.co/3289ss",
-    "anchor_chapter": 3288,
+    "chapter": 3290,
+    "url": "https://rentry.co/3290ss",
+    "anchor_chapter": 3289,
     "anchor_type": "matched_title",
-    "anchor_value": "A World Born from War",
-    "digest": "bb0aa42336ca6d9b38af4e25664d693feff0ea575d0003d7fa1398a94865485b"
+    "anchor_value": "Broken Covenant",
+    "digest": "953a855088c28fa210d0e8109fc5e35f270f25630614a48b4758963262c367b4"
   },
-  "public_cycle": 1998784,
+  "public_cycle": 1998785,
   "public_scan_health": "healthy",
-  "updated_at": "2027-01-02T16:00:29+00:00",
+  "updated_at": "2027-01-02T16:15:24+00:00",
   "public_cycle_seconds": 900
 }
